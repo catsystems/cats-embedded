@@ -10,6 +10,9 @@
 extern "C" {
 #endif
 const struct lfs_config *get_lfs_cfg();
+bool storage_ready();
+bool storage_usb_begin();
+void storage_usb_end();
 #ifdef __cplusplus
 }
 #endif

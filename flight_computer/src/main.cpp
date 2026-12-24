@@ -96,11 +96,15 @@ int main() {
   log_info("System initialization complete.");
 
   HAL_Delay(10);
-  init_storage();
-  log_info("LFS initialization complete.");
+  const bool mounted = init_storage();
+  if (!mounted) {
+    cc_init();
+    cc_defaults(false, false);
+    add_error(CATS_ERR_STORAGE);
+  }
 
   HAL_Delay(10);
-  const bool configured = load_and_set_config();
+  const bool configured = mounted && load_and_set_config();
   if (!configured) {
     log_error("Flight disabled. Repair configuration and reboot.");
   }

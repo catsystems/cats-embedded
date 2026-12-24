@@ -12,6 +12,8 @@
 
 #pragma once
 
+#include <atomic>
+
 #include "target.hpp"
 
 enum w25q_id_e {
@@ -41,7 +43,7 @@ struct w25q_t {
   uint32_t block_count{0};
   uint32_t capacity_in_kilobytes{0};
   bool needs_4_byte_addressing{false};
-  uint8_t lock{0};
+  std::atomic<uint8_t> lock{0};
   bool initialized{false};
 };
 
@@ -53,7 +55,10 @@ enum w25q_status_e {
   W25Q_ERR_ERASE,
   W25Q_ERR_TRANSMIT,
   W25Q_ERR_TRANSMIT_CMD,
-  W25Q_ERR_INVALID_PARAM
+  W25Q_ERR_INVALID_PARAM,
+  W25Q_ERR_BUSY,
+  W25Q_ERR_RECEIVE,
+  W25Q_ERR_TIMEOUT,
 };
 
 /**
@@ -130,7 +135,7 @@ w25q_status_e w25q_write_page(uint8_t *buf, uint32_t write_addr, uint16_t num_by
 w25q_status_e w25q_write_buffer(uint8_t *buf, uint32_t write_addr, uint32_t num_bytes_to_write);
 
 /**
- * Read the
+ * Read up to flash capacity.
  *
  * @param buf - Buffer in which to store the read data
  * @param write_addr - Location on the flash chip from which to read the data

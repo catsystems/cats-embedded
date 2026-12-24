@@ -2,60 +2,82 @@
 ///
 /// SPDX-License-Identifier: GPL-3.0-or-later
 
-#include "system.hpp"
-#include "lfs.h"
+#include "init/system.hpp"
+#include <atomic>
 
 #include "drivers/w25q.hpp"
 #include "flash/lfs_custom.hpp"
+#include "util/log.h"
 
-static void init_lfs();
+namespace {
+std::atomic_bool mounted{false};
 
-void init_storage() {
-  /* FLASH */
-  w25q_init();
-  HAL_Delay(100);
-  init_lfs();
+bool load_counter() {
+  const int result = lfs_file_open(&lfs, &fc_file, "flight_counter", LFS_O_RDONLY);
+  if (result == LFS_ERR_NOENT) {
+    // First recording on provisioned media creates the counter. Flight files use exclusive creation.
+    flight_counter = 0;
+    return true;
+  }
+  if (result != 0) {
+    return false;
+  }
+  uint32_t value{};
+  const bool valid = lfs_file_size(&lfs, &fc_file) == sizeof(value) &&
+                     lfs_file_read(&lfs, &fc_file, &value, sizeof(value)) == sizeof(value);
+  if (lfs_file_close(&lfs, &fc_file) != 0 || !valid) {
+    return false;
+  }
+  flight_counter = value;
+  return true;
 }
 
-void init_lfs() {
-  {
-    /* mount the filesystem */
-    int err = lfs_mount(&lfs, get_lfs_cfg());
-    if (err != 0) {
-      /* reformat if we can't mount the filesystem, this should only happen on the first boot */
-      log_error("LFS mounting failed with error %d!", err);
-      log_error("Trying LFS format");
-      lfs_format(&lfs, get_lfs_cfg());
-      const int err2 = lfs_mount(&lfs, get_lfs_cfg());
-      if (err2 != 0) {
-        log_error("LFS mounting failed again with error %d!", err2);
-      }
-    }
-
-    err = lfs_file_open(&lfs, &fc_file, "flight_counter", LFS_O_RDWR | LFS_O_CREAT);
-    if (err != 0) {
-      log_error("LFS initialization failed: could not open 'flight_counter' file, error %d", err);
-      return;
-    }
-
-    /* read how many flights we have */
-    if (lfs_file_read(&lfs, &fc_file, &flight_counter, sizeof(flight_counter)) > 0) {
-      log_info("Flights found: %lu", flight_counter);
-    } else {
-      log_info("Flights found: %lu", flight_counter);
-      lfs_file_rewind(&lfs, &fc_file);
-      lfs_file_write(&lfs, &fc_file, &flight_counter, sizeof(flight_counter));
-    }
-    lfs_file_close(&lfs, &fc_file);
-
-    /* TODO: create a single function for this, it's used in multiple places */
-    /* create the flights directory */
-    lfs_mkdir(&lfs, "flights");
-    lfs_mkdir(&lfs, "stats");
-    lfs_mkdir(&lfs, "configs");
-
-    strncpy(cwd, "/", sizeof(cwd));
-
-    log_info("LFS mounted successfully!");
+bool ensure_directory(const char *path) {
+  lfs_info info{};
+  const int result = lfs_stat(&lfs, path, &info);
+  if (result == LFS_ERR_NOENT) {
+    return lfs_mkdir(&lfs, path) == 0;
   }
+  return result == 0 && info.type == LFS_TYPE_DIR;
+}
+}  // namespace
+
+extern "C" bool storage_ready() { return mounted; }
+
+bool unmount_storage() {
+  if (!mounted.exchange(false)) {
+    return true;
+  }
+  // A recorder request that raced the maintenance check owns the mount.
+  if (recorder_busy()) {
+    mounted = true;
+    return false;
+  }
+  return lfs_unmount(&lfs) == 0;
+}
+
+bool init_storage() {
+  if (mounted) {
+    return true;
+  }
+  if (w25q_init() != W25Q_OK) {
+    log_error("Flash initialization failed");
+    return false;
+  }
+  // A failed read cannot distinguish an empty flash from an existing filesystem.
+  // Formatting requires an explicit maintenance action.
+  const int err = lfs_mount(&lfs, get_lfs_cfg());
+  if (err != 0) {
+    log_error("LittleFS mount failed: %d", err);
+    return false;
+  }
+  if (!load_counter() || !ensure_directory("flights") || !ensure_directory("stats") || !ensure_directory("configs")) {
+    log_error("Invalid or inaccessible flight storage");
+    lfs_unmount(&lfs);
+    return false;
+  }
+  cwd[0] = '/';
+  cwd[1] = '\0';
+  mounted = true;
+  return true;
 }

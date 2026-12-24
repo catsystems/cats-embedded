@@ -9,7 +9,10 @@
 
 #include "config/globals.hpp"
 
-void init_storage();
+bool init_storage();
+bool unmount_storage();
+bool begin_maintenance();
+void end_maintenance();
 
 template <typename Sensor>
 bool init_sensor(Sensor& sensor) {

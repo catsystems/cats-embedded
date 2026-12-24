@@ -167,7 +167,9 @@ namespace task {
           break;
         }
       } else if (request.session == 0 || action.action == ACT_OS_DELAY) {
-        run(action.action_arg);
+        if (!run(action.action_arg) && action.action == ACT_SET_RECORDER_STATE) {
+          add_error(CATS_ERR_STORAGE);
+        }
       }
       event_info_t info = {.event = event, .action = action};
       record(timestamp, EVENT_INFO, &info);

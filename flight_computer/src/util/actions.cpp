@@ -7,7 +7,6 @@
 #include "config/cats_config.hpp"
 #include "config/globals.hpp"
 #include "drivers/servo.hpp"
-#include "flash/lfs_custom.hpp"
 #include "target.hpp"
 
 // NOLINTBEGIN(cppcoreguidelines-avoid-non-const-global-variables)
@@ -109,63 +108,4 @@ bool servo_channel_two(int16_t position) {
     return true;
   }
   return false;
-}
-
-/* TODO check if mutex should be used here */
-bool set_recorder_state(int16_t state) {
-  volatile auto new_rec_state = static_cast<recorder_status_e>(state);
-  if (new_rec_state < REC_OFF || new_rec_state > REC_WRITE_TO_FLASH) {
-    return false;
-  }
-
-  rec_cmd_type_e rec_cmd = REC_CMD_INVALID;
-
-  log_info("Changing recorder state from %u to %u", global_recorder_status, new_rec_state);
-  switch (global_recorder_status) {
-    case REC_OFF:
-      if (new_rec_state == REC_FILL_QUEUE) {
-        rec_cmd = REC_CMD_FILL_Q;
-      } else if (new_rec_state == REC_WRITE_TO_FLASH) {
-        rec_cmd = REC_CMD_WRITE;
-      }
-      break;
-    case REC_FILL_QUEUE:
-      if (new_rec_state == REC_OFF) {
-        rec_cmd = REC_CMD_FILL_Q_STOP;
-      } else if (new_rec_state == REC_WRITE_TO_FLASH) {
-        rec_cmd = REC_CMD_WRITE;
-      }
-      break;
-    case REC_WRITE_TO_FLASH:
-      if ((new_rec_state == REC_OFF) || (new_rec_state == REC_FILL_QUEUE)) {
-        // Delimit the flight in FIFO order even if flash is busy when the command arrives.
-        // If the data queue is full, the recorder drains a bounded backlog on the stop command.
-        const rec_elem_t end_of_flight{.ts = 0, .rec_type = REC_STOP_MARKER, .u = {}};
-        (void)osMessageQueuePut(rec_queue, &end_of_flight, 0U, 0U);
-        rec_cmd = REC_CMD_WRITE_STOP;
-        const osStatus_t ret = osMessageQueuePut(rec_cmd_queue, &rec_cmd, 0U, 10U);
-        if (ret != osOK) {
-          log_error("Inserting an element to the recorder command queue failed! Error: %d", ret);
-        }
-        rec_cmd = REC_CMD_INVALID;
-        if (new_rec_state == REC_FILL_QUEUE) {
-          rec_cmd = REC_CMD_FILL_Q;
-        }
-      }
-      break;
-    default:
-      log_error("Invalid global recorder status!");
-      return false;
-  }
-
-  global_recorder_status = new_rec_state;
-
-  if (rec_cmd != REC_CMD_INVALID) {
-    const osStatus_t ret = osMessageQueuePut(rec_cmd_queue, &rec_cmd, 0U, 10U);
-    if (ret != osOK) {
-      log_error("Inserting an element to the recorder command queue failed! Error: %d", ret);
-    }
-  }
-
-  return true;
 }

@@ -19,6 +19,8 @@
 #include "flash/lfs_custom.hpp"
 #include "flash/reader.hpp"
 #include "main.hpp"
+#include "init/system.hpp"
+#include "usb/msc/emfat_file.h"
 #include "tasks/task_state_est.hpp"
 #include "util/actions.hpp"
 #include "util/battery.hpp"
@@ -156,13 +158,21 @@ static void cli_cmd_bl(const char *cmd_name [[maybe_unused]], char *args [[maybe
   NVIC_SystemReset();
 }
 
+static bool storage_available() {
+  if (!storage_ready() || recorder_busy()) {
+    cli_print_line("Storage unavailable or recorder busy.");
+    return false;
+  }
+  return true;
+}
+
 static void cli_cmd_save(const char *cmd_name [[maybe_unused]], char *args [[maybe_unused]]) {
+  if (!storage_available()) {
+    return;
+  }
   if (!cc_save()) {
-    cli_print_line("Saving unsuccessful, trying force save...");
-    if (!cc_format_save()) {
-      cli_print_line("Force save failed!");
-      return;
-    }
+    cli_print_line("Saving unsuccessful. Check configuration and storage.");
+    return;
   }
   cli_print_line("Successfully written to flash");
 }
@@ -405,6 +415,9 @@ static void cli_cmd_version(const char *cmd_name [[maybe_unused]], char *args [[
 static void cli_cmd_log_enable(const char *cmd_name [[maybe_unused]], char *args [[maybe_unused]]) { log_enable(); }
 
 static void cli_cmd_ls(const char *cmd_name [[maybe_unused]], char *args) {
+  if (!storage_available()) {
+    return;
+  }
   if (args == nullptr) {
     lfs_ls(cwd);
   } else {
@@ -423,6 +436,9 @@ static void cli_cmd_ls(const char *cmd_name [[maybe_unused]], char *args) {
 }
 
 static void cli_cmd_cd(const char *cmd_name [[maybe_unused]], char *args) {
+  if (!storage_available()) {
+    return;
+  }
   /* TODO - check if a directory actually exists */
   if (args == nullptr || strcmp(args, "/") == 0) {
     strncpy(cwd, "/", sizeof(cwd));
@@ -471,6 +487,9 @@ static void cli_cmd_cd(const char *cmd_name [[maybe_unused]], char *args) {
 }
 
 static void cli_cmd_rm(const char *cmd_name [[maybe_unused]], char *args) {
+  if (!storage_available()) {
+    return;
+  }
   if (args != nullptr) {
     /* +1 for the path separator (/) */
     const uint32_t full_path_len = strlen(cwd) + 1 + strlen(args);
@@ -490,11 +509,19 @@ static void cli_cmd_rm(const char *cmd_name [[maybe_unused]], char *args) {
       return;
     }
 
+    if (!storage_usb_begin()) {
+      cli_print_line("Storage busy.");
+      vPortFree(full_path);
+      return;
+    }
     const int32_t rm_err = lfs_remove(&lfs, full_path);
+    emfat_invalidate_files();
+    storage_usb_end();
     if (rm_err < 0) {
       cli_print_linef("Removal of file '%s' failed with %ld", full_path, rm_err);
+    } else {
+      cli_printf("File '%s' removed!", args);
     }
-    cli_printf("File '%s' removed!", args);
     vPortFree(full_path);
   } else {
     cli_print_line("Argument not provided!");
@@ -502,6 +529,9 @@ static void cli_cmd_rm(const char *cmd_name [[maybe_unused]], char *args) {
 }
 
 static void cli_cmd_rec_info(const char *cmd_name [[maybe_unused]], char *args [[maybe_unused]]) {
+  if (!storage_available()) {
+    return;
+  }
   const lfs_ssize_t curr_sz_blocks = lfs_fs_size(&lfs);
   const int32_t num_flights = lfs_cnt("/flights", LFS_TYPE_REG);
   const int32_t num_stats = lfs_cnt("/stats", LFS_TYPE_REG);
@@ -515,7 +545,7 @@ static void cli_cmd_rec_info(const char *cmd_name [[maybe_unused]], char *args [
   const lfs_size_t curr_sz_kb = curr_sz_blocks * block_size_kb;
   const lfs_size_t total_sz_kb = block_size_kb * get_lfs_cfg()->block_count;
   const double percentage_used =
-      static_cast<double>(curr_sz_kb) / static_cast<double>(static_cast<lfs_ssize_t>(total_sz_kb) * 100);
+      100.0 * static_cast<double>(curr_sz_kb) / static_cast<double>(total_sz_kb);
   cli_print_linef("Space:\n  Total: %lu KB\n   Used: %lu KB (%.2f%%)\n   Free: %lu KB (%.2f%%)", total_sz_kb,
                   curr_sz_kb, percentage_used, total_sz_kb - curr_sz_kb, 100 - percentage_used);
 
@@ -567,6 +597,9 @@ static int32_t get_flight_idx(const char *log_idx_arg) {
 }
 
 static void cli_cmd_dump_flight(const char *cmd_name [[maybe_unused]], char *args) {
+  if (!storage_available()) {
+    return;
+  }
   const int32_t flight_idx_or_err = get_flight_idx(args);
 
   if (flight_idx_or_err > 0) {
@@ -577,6 +610,9 @@ static void cli_cmd_dump_flight(const char *cmd_name [[maybe_unused]], char *arg
 
 /* flight_parse <flight_idx> [--filter <RECORDER TYPE>...] */
 static void cli_cmd_parse_flight(const char *cmd_name [[maybe_unused]], char *args) {
+  if (!storage_available()) {
+    return;
+  }
   char *ptr = strtok(args, " ");
 
   const int32_t flight_idx_or_err = get_flight_idx(ptr);
@@ -635,6 +671,9 @@ static void cli_cmd_parse_flight(const char *cmd_name [[maybe_unused]], char *ar
 }
 
 static void cli_cmd_print_stats(const char *cmd_name [[maybe_unused]], char *args) {
+  if (!storage_available()) {
+    return;
+  }
   const int32_t flight_idx_or_err = get_flight_idx(args);
 
   if (flight_idx_or_err > 0) {
@@ -643,65 +682,54 @@ static void cli_cmd_print_stats(const char *cmd_name [[maybe_unused]], char *arg
   }
 }
 
-static void cli_cmd_lfs_format(const char *cmd_name [[maybe_unused]], char *args [[maybe_unused]]) {
-  cli_print_line("\nTrying LFS format");
-  lfs_format(&lfs, get_lfs_cfg());
-  const int err = lfs_mount(&lfs, get_lfs_cfg());
-  if (err != 0) {
-    cli_print_linef("LFS mounting failed with error %d!", err);
-  } else {
-    cli_print_line("Mounting successful!");
-    flight_counter = 0;
-    /* create the flights directory */
-    lfs_mkdir(&lfs, "flights");
-    lfs_mkdir(&lfs, "stats");
-    lfs_mkdir(&lfs, "configs");
-
-    strncpy(cwd, "/", sizeof(cwd));
+static void format_storage(bool erase) {
+  if (!begin_maintenance()) {
+    cli_print_line("Cannot acquire flash for maintenance.");
+    return;
   }
+  const bool ok = (!erase || w25q_chip_erase() == W25Q_OK) && lfs_format(&lfs, get_lfs_cfg()) == 0 && init_storage();
+  end_maintenance();
+  if (!ok) {
+    add_error(CATS_ERR_STORAGE);
+    cli_print_line("Storage maintenance failed.");
+    return;
+  }
+  cli_print_line("Storage formatted. Save a valid configuration and reboot before flight.");
 }
 
-static void cli_cmd_erase_flash(const char *cmd_name [[maybe_unused]], char *args [[maybe_unused]]) {
-  cli_print_line("\nErasing the flash, this might take a while...");
-  w25q_chip_erase();
-  cli_print_line("Flash erased!");
-  cli_print_line("Mounting LFS");
+static void cli_cmd_lfs_format(const char *, char *) { format_storage(false); }
 
-  const int err = lfs_mount(&lfs, get_lfs_cfg());
-  if (err == 0) {
-    cli_print_line("LFS mounted successfully!");
-  } else {
-    cli_print_linef("LFS mounting failed with error %d!", err);
-    cli_print_line("Trying LFS format");
-    lfs_format(&lfs, get_lfs_cfg());
-    const int err2 = lfs_mount(&lfs, get_lfs_cfg());
-    if (err2 != 0) {
-      cli_print_linef("LFS mounting failed again with error %d!", err2);
-      return;
-    }
-    cli_print_line("Mounting successful!");
-  }
-  flight_counter = 0;
-  /* create the flights directory */
-  lfs_mkdir(&lfs, "flights");
-  lfs_mkdir(&lfs, "stats");
-  lfs_mkdir(&lfs, "configs");
-
-  strncpy(cwd, "/", sizeof(cwd));
-}
+static void cli_cmd_erase_flash(const char *, char *) { format_storage(true); }
 
 static void cli_cmd_flash_write(const char *cmd_name [[maybe_unused]], char *args [[maybe_unused]]) {
   cli_print_line("\nSetting recorder state to REC_WRITE_TO_FLASH");
-  set_recorder_state(REC_WRITE_TO_FLASH);
+  if (!set_recorder_state(REC_WRITE_TO_FLASH)) {
+    cli_print_line("Recorder request rejected.");
+  }
 }
 
 static void cli_cmd_flash_stop(const char *cmd_name [[maybe_unused]], char *args [[maybe_unused]]) {
   cli_print_line("\nSetting recorder state to REC_FILL_QUEUE");
-  set_recorder_state(REC_FILL_QUEUE);
+  if (!set_recorder_state(REC_FILL_QUEUE)) {
+    cli_print_line("Recorder request rejected.");
+  }
 }
 
 // NOLINTNEXTLINE(readability-function-cognitive-complexity)
 static void cli_cmd_flash_test(const char *cmd_name [[maybe_unused]], char *args) {
+  char *end = nullptr;
+  const uint32_t id = strtoul(args, &end, 10);
+  if (strcmp(args, "full") != 0 && (end == args || *end != '\0' || id >= w25q.sector_count)) {
+    cli_print_line("Expected full or a valid sector number.");
+    return;
+  }
+  if (!begin_maintenance()) {
+    cli_print_line("Cannot acquire flash for maintenance.");
+    return;
+  }
+  struct Release {
+    ~Release() { end_maintenance(); }
+  } release;
   uint8_t write_buf[256] = {};
   uint8_t read_buf[256] = {};
   fill_buf(write_buf, 256);
@@ -715,7 +743,7 @@ static void cli_cmd_flash_test(const char *cmd_name [[maybe_unused]], char *args
       const w25q_status_e sector_erase_status = w25q_sector_erase(i);
       if (sector_erase_status != W25Q_OK) {
         cli_print_linef("Sector erase error encountered at sector %lu; status %d", i, sector_erase_status);
-        osDelay(5000);
+        return;
       }
     }
 
@@ -727,7 +755,7 @@ static void cli_cmd_flash_test(const char *cmd_name [[maybe_unused]], char *args
       const w25q_status_e write_status = w25qxx_write_page(write_buf, i, 0, 256);
       if (write_status != W25Q_OK) {
         cli_print_linef("Write error encountered at page %lu; status %d", i, write_status);
-        osDelay(5000);
+        return;
       }
     }
 
@@ -740,11 +768,11 @@ static void cli_cmd_flash_test(const char *cmd_name [[maybe_unused]], char *args
       const w25q_status_e read_status = w25qxx_read_page(read_buf, i, 0, 256);
       if (read_status != W25Q_OK) {
         cli_print_linef("Read error encountered at page %lu; status %d", i, read_status);
-        osDelay(1);
+        return;
       }
       if (memcmp(write_buf, read_buf, 256) != 0) {
         cli_print_linef("Buffer mismatch at page %lu", i);
-        osDelay(1);
+        return;
       }
     }
 
@@ -756,7 +784,7 @@ static void cli_cmd_flash_test(const char *cmd_name [[maybe_unused]], char *args
       const w25q_status_e sector_erase_status = w25q_sector_erase(i);
       if (sector_erase_status != W25Q_OK) {
         cli_print_linef("Sector erase error encountered at sector %lu; status %d", i, sector_erase_status);
-        osDelay(5000);
+        return;
       }
     }
   } else {
@@ -772,7 +800,7 @@ static void cli_cmd_flash_test(const char *cmd_name [[maybe_unused]], char *args
       w25q_status_e sector_erase_status = w25q_sector_erase(sector_idx);
       if (sector_erase_status != W25Q_OK) {
         cli_print_linef("Sector erase error encountered at sector %lu; status %d", sector_idx, sector_erase_status);
-        osDelay(5000);
+        return;
       }
 
       const uint32_t start_page_idx = w25q_sector_to_page(sector_idx);
@@ -786,7 +814,7 @@ static void cli_cmd_flash_test(const char *cmd_name [[maybe_unused]], char *args
         const w25q_status_e write_status = w25qxx_write_page(write_buf, i, 0, 256);
         if (write_status != W25Q_OK) {
           cli_print_linef("Write error encountered at page %lu; status %d", i, write_status);
-          osDelay(5000);
+          return;
         }
       }
 
@@ -799,11 +827,11 @@ static void cli_cmd_flash_test(const char *cmd_name [[maybe_unused]], char *args
         const w25q_status_e read_status = w25qxx_read_page(read_buf, i, 0, 256);
         if (read_status != W25Q_OK) {
           cli_print_linef("Read error encountered at page %lu; status %d", i, read_status);
-          osDelay(1);
+          return;
         }
         if (memcmp(write_buf, read_buf, 256) != 0) {
           cli_print_linef("Buffer mismatch at page %lu", i);
-          osDelay(1);
+          return;
         }
       }
 
@@ -811,11 +839,11 @@ static void cli_cmd_flash_test(const char *cmd_name [[maybe_unused]], char *args
       sector_erase_status = w25q_sector_erase(sector_idx);
       if (sector_erase_status != W25Q_OK) {
         cli_print_linef("Sector erase error encountered at sector %lu; status %d", sector_idx, sector_erase_status);
-        osDelay(5000);
+        return;
       }
     }
   }
-  cli_print_line("Test complete!");
+  cli_print_line("Test complete. Storage remains offline until reinitialized.");
 }
 
 #ifdef CATS_DEV

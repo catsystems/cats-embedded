@@ -2,11 +2,42 @@
 ///
 /// SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "flash/lfs_custom.hpp"
+
+#include <cassert>
 #include <optional>
 
 #include "cli/cli.hpp"
 #include "drivers/w25q.hpp"
-#include "lfs.h"
+#include "util/task_util.hpp"
+#include "FreeRTOS.h"
+#include "semphr.h"
+
+namespace {
+StaticSemaphore_t mutex_buffer;
+SemaphoreHandle_t filesystem_mutex = nullptr;
+
+// During boot only main accesses the filesystem. Once scheduled, each public
+// LittleFS call holds a priority-inheriting mutex, including USB reads.
+int lock_filesystem(const lfs_config *) {
+  if (__get_IPSR() != 0) {
+    return LFS_ERR_IO;
+  }
+  if (!rtos_started) {
+    return 0;
+  }
+  taskENTER_CRITICAL();
+  if (filesystem_mutex == nullptr) {
+    filesystem_mutex = xSemaphoreCreateMutexStatic(&mutex_buffer);
+  }
+  taskEXIT_CRITICAL();
+  return filesystem_mutex != nullptr && xSemaphoreTake(filesystem_mutex, portMAX_DELAY) == pdTRUE ? 0 : LFS_ERR_IO;
+}
+
+int unlock_filesystem(const lfs_config *) {
+  return !rtos_started || xSemaphoreGive(filesystem_mutex) == pdTRUE ? 0 : LFS_ERR_IO;
+}
+}  // namespace
 
 static int w25q_lfs_read(const struct lfs_config *c, lfs_block_t block, lfs_off_t off, void *buffer, lfs_size_t size);
 static int w25q_lfs_prog(const struct lfs_config *c, lfs_block_t block, lfs_off_t off, const void *buffer,
@@ -23,7 +54,7 @@ static uint8_t read_buffer[LFS_CACHE_SIZE] = {};
 static uint8_t prog_buffer[LFS_CACHE_SIZE] = {};
 static uint8_t lookahead_buffer[LFS_LOOKAHEAD_SIZE] = {};
 
-/* File System Handle  -- NOT THREAD-SAFE!!! */
+/* Shared by the recorder, CLI, and USB tasks. */
 lfs_t lfs;
 
 std::optional<lfs_config> lfs_cfg;
@@ -36,6 +67,8 @@ void init_lfs_cfg(const w25q_t *w25q_ptr) {
                               .prog = w25q_lfs_prog,
                               .erase = w25q_lfs_erase,
                               .sync = w25q_lfs_sync,
+                              .lock = lock_filesystem,
+                              .unlock = unlock_filesystem,
                               // block device configuration
                               .read_size = w25q_ptr->page_size,
                               .prog_size = w25q_ptr->page_size,
@@ -49,7 +82,7 @@ void init_lfs_cfg(const w25q_t *w25q_ptr) {
                               .lookahead_buffer = lookahead_buffer}));
 }
 
-extern "C" const lfs_config *get_lfs_cfg() noexcept {
+extern "C" const lfs_config *get_lfs_cfg() {
   if (!lfs_cfg.has_value()) {
     init_lfs_cfg(&w25q);
   }
@@ -88,6 +121,7 @@ int lfs_ls(const char *path) {
   while (true) {
     const int res = lfs_dir_read(&lfs, &dir, &info);
     if (res < 0) {
+      lfs_dir_close(&lfs, &dir);
       return res;
     }
 
@@ -148,6 +182,7 @@ extern "C" int32_t lfs_cnt(const char *path, enum lfs_type type) {
   while (true) {
     const int32_t res = lfs_dir_read(&lfs, &dir, &info);
     if (res < 0) {
+      lfs_dir_close(&lfs, &dir);
       return res;
     }
 
@@ -174,7 +209,7 @@ static int w25q_lfs_read(const struct lfs_config *c [[maybe_unused]], lfs_block_
   if (w25q_read_sector(static_cast<uint8_t *>(buffer), block, off, size) == W25Q_OK) {
     return 0;
   }
-  return LFS_ERR_CORRUPT;
+  return LFS_ERR_IO;
 }
 static int w25q_lfs_prog(const struct lfs_config *c [[maybe_unused]], lfs_block_t block, lfs_off_t off,
                          const void *buffer, lfs_size_t size) {
@@ -194,12 +229,12 @@ static int w25q_lfs_prog(const struct lfs_config *c [[maybe_unused]], lfs_block_
     HAL_GPIO_TogglePin(LED2_GPIO_Port, LED2_Pin);
   }
   ++sync_counter_err;
-  return LFS_ERR_CORRUPT;
+  return LFS_ERR_IO;
 }
 static int w25q_lfs_erase(const struct lfs_config *c [[maybe_unused]], lfs_block_t block) {
   if (w25q_sector_erase(block) == W25Q_OK) {
     return 0;
   }
-  return LFS_ERR_CORRUPT;
+  return LFS_ERR_IO;
 }
 static int w25q_lfs_sync(const struct lfs_config *c [[maybe_unused]]) { return 0; }

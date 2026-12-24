@@ -26,8 +26,9 @@
   CATS_ERR_FILTER_HEIGHT =  1U << 14U,   // 0x4000
   CATS_ERR_HARD_FAULT =     1U << 15U,   // 0x8000
   CATS_ERR_TELEMETRY_HOT =  1U << 16U,   // 0x10000
-  CATS_ERR_EVENT =          1U << 18U,
   CATS_ERR_CALIB =          1U << 17U,   // 0x20000
+  CATS_ERR_EVENT =          1U << 18U,
+  CATS_ERR_STORAGE =        1U << 19U,
 };
 // clang-format on
 

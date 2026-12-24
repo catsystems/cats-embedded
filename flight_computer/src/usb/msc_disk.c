@@ -7,14 +7,9 @@
 /// released under MIT License.
 
 #include "tusb.h"
-#include "usb/msc/emfat.h"
+#include "usb/msc/emfat_file.h"
 
 #include <string.h>
-
-extern bool emfat_init_files();
-
-// NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables)
-extern emfat_t emfat;
 
 #define CFG_TUD_MSC 1
 
@@ -43,7 +38,7 @@ void tud_msc_inquiry_cb(uint8_t lun, uint8_t vendor_id[8], uint8_t product_id[16
 // return true allowing host to read/write this LUN e.g SD card inserted
 bool tud_msc_test_unit_ready_cb(uint8_t lun) {
   (void)lun;
-  return emfat_init_files();
+  return !ejected && emfat_init_files();
 }
 
 // Invoked when received SCSI_CMD_READ_CAPACITY_10 and SCSI_CMD_READ_FORMAT_CAPACITY to determine the disk size
@@ -51,7 +46,7 @@ bool tud_msc_test_unit_ready_cb(uint8_t lun) {
 void tud_msc_capacity_cb(uint8_t lun, uint32_t* block_count, uint16_t* block_size) {
   (void)lun;
 
-  *block_count = emfat.disk_sectors;
+  *block_count = ejected ? 0 : emfat_capacity_sectors();
   *block_size = 512;
 }
 
@@ -63,13 +58,7 @@ bool tud_msc_start_stop_cb(uint8_t lun, uint8_t power_condition, bool start, boo
   (void)power_condition;
 
   if (load_eject) {
-    if (!start) {
-      // unload disk storage
-      ejected = true;
-    }
-    // else {
-    //  // load disk storage
-    // }
+    ejected = !start;
   }
 
   return true;
@@ -78,12 +67,13 @@ bool tud_msc_start_stop_cb(uint8_t lun, uint8_t power_condition, bool start, boo
 // Callback invoked when received READ10 command.
 // Copy disk's data to buffer (up to bufsize) and return number of copied bytes.
 int32_t tud_msc_read10_cb(uint8_t lun, uint32_t lba, uint32_t offset, void* buffer, uint32_t bufsize) {
-  (void)lun;
-
-  int num_sectors = (int)bufsize / 512;
-
-  emfat_read(&emfat, buffer, lba, num_sectors);
-
+  // The configured MSC endpoint buffer is exactly one 512-byte sector.
+  memset(buffer, 0, bufsize);
+  if (offset != 0 || bufsize != 512 || ejected || !emfat_read_sector(lba, buffer)) {
+    memset(buffer, 0, bufsize);
+    tud_msc_set_sense(lun, SCSI_SENSE_MEDIUM_ERROR, 0x11, 0);
+    return -1;
+  }
   return (int32_t)bufsize;
 }
 

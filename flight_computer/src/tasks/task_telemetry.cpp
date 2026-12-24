@@ -52,7 +52,7 @@ void Telemetry::PackTxMessage(uint32_t ts, gnss_data_t* gnss, packed_tx_msg_t* t
     tx_payload->errors |= 0b00'00'01U;
   }
 
-  if (get_error_by_tag(CATS_ERR_LOG_FULL)) {
+  if (get_error_by_tag(CATS_ERR_LOG_FULL) || get_error_by_tag(CATS_ERR_STORAGE)) {
     tx_payload->errors |= 0b00'00'10U;
   }
 

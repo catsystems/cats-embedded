@@ -132,6 +132,10 @@ extern flight_stats_t global_flight_stats;
 
 /** Exported Functions **/
 
+// The requested producer state may change before the consumer finishes a stop.
+// Keep readers and new start requests out until the last close has returned.
+bool recorder_busy();
+
 void record(timestamp_t ts, rec_entry_type_e rec_type_with_id, const void *rec_value);
 
 inline void init_global_flight_stats() {
