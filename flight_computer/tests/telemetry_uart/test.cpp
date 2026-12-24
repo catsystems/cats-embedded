@@ -12,6 +12,8 @@ UART_HandleTypeDef huart1{&port};
 namespace {
 using namespace task::telemetry_uart;
 
+uint32_t received_ms{};
+uint32_t arrival_ms{};
 bool in_interrupt = false;
 bool locked = false;
 bool rx_during_tx_lock = false;
@@ -49,18 +51,23 @@ void send(HAL_StatusTypeDef result = HAL_OK) {
 
 void expect_byte(uint8_t expected) {
   uint8_t value{};
-  assert(ReadByte(value) == ReadResult::kByte && value == expected);
+  assert(ReadByte(value, received_ms) == ReadResult::kByte && value == expected);
 }
 
 void check_recovered() {
   check_armed();
   uint8_t value{};
-  assert(ReadByte(value) == ReadResult::kGap);
-  assert(ReadByte(value) == ReadResult::kEmpty);
+  assert(ReadByte(value, received_ms) == ReadResult::kGap);
+  assert(ReadByte(value, received_ms) == ReadResult::kEmpty);
   receive(0x55);
   expect_byte(0x55);
 }
 }  // namespace
+
+uint32_t HAL_GetTick() {
+  assert(in_interrupt);
+  return arrival_ms;
+}
 
 HAL_StatusTypeDef HAL_UART_Receive_IT(UART_HandleTypeDef* uart, uint8_t* data, uint16_t size) {
   assert(uart == &huart1 && size == 1 && data);
@@ -124,9 +131,9 @@ int main() {
   send(HAL_TIMEOUT);
   receive(0x51);  // A fresh byte arrives after recovery but before the task sees the gap.
   uint8_t value{};
-  assert(ReadByte(value) == ReadResult::kGap);
+  assert(ReadByte(value, received_ms) == ReadResult::kGap);
   expect_byte(0x51);
-  assert(ReadByte(value) == ReadResult::kEmpty);
+  assert(ReadByte(value, received_ms) == ReadResult::kEmpty);
 
   fail_next_arm = true;
   send(HAL_TIMEOUT);
@@ -164,13 +171,16 @@ int main() {
 
   // A 41-byte burst on the bench overflowed the original FIFO. Cover two full message groups.
   for (unsigned i = 0; i < 114; ++i) {
+    arrival_ms = UINT32_MAX - 50 + i;
     receive(i);
   }
+  arrival_ms = 1000;
   send();
   for (unsigned i = 0; i < 114; ++i) {
     expect_byte(i);
+    assert(received_ms == UINT32_MAX - 50 + i);
   }
-  assert(ReadByte(value) == ReadResult::kEmpty);
+  assert(ReadByte(value, received_ms) == ReadResult::kEmpty);
 
   for (unsigned i = 0; i < 129; ++i) {
     receive(i);
@@ -188,6 +198,6 @@ int main() {
   assert(other_port.CR1 == 0 && other_port.CR3 == 0);
 
   __disable_irq();
-  assert(ReadByte(value) == ReadResult::kEmpty && primask);
+  assert(ReadByte(value, received_ms) == ReadResult::kEmpty && primask);
   std::puts("Telemetry UART regression tests passed.");
 }
