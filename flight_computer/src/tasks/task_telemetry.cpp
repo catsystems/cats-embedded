@@ -6,12 +6,11 @@
 
 #include <cstring>
 
-#include "comm/fifo.hpp"
-#include "comm/stream.hpp"
 #include "config/cats_config.hpp"
 #include "config/globals.hpp"
 #include "drivers/adc.hpp"
 #include "tasks/task_peripherals.hpp"
+#include "tasks/telemetry_uart.hpp"
 #include "util/battery.hpp"
 #include "util/crc.hpp"
 #include "util/gnss.hpp"
@@ -20,16 +19,6 @@
 #include "util/telemetry_reg.hpp"
 
 namespace task {
-
-constexpr uint8_t UART_FIFO_SIZE = 40;
-
-// NOLINTBEGIN(cppcoreguidelines-avoid-non-const-global-variables)
-static uint8_t uart_char;
-static uint8_t usb_fifo_in_buf[UART_FIFO_SIZE];
-static fifo_t uart_fifo = {
-    .head = 0, .tail = 0, .used = 0, .size = UART_FIFO_SIZE, .buf = usb_fifo_in_buf, .mutex = false};
-static stream_t uart_stream = {.fifo = &uart_fifo, .timeout_msec = 1};
-// NOLINTEND(cppcoreguidelines-avoid-non-const-global-variables)
 
 enum state_e {
   STATE_OP,
@@ -180,7 +169,7 @@ void Telemetry::ParseRxMessage(packed_rx_msg_t* rx_payload) noexcept {
   }
 
   /* Start the interrupt request for the UART */
-  HAL_UART_Receive_IT(&TELEMETRY_UART_HANDLE, &uart_char, 1);
+  telemetry_uart::StartReceive();
 
   uint8_t uart_buffer[20];
   uint32_t uart_index = 0;
@@ -189,8 +178,6 @@ void Telemetry::ParseRxMessage(packed_rx_msg_t* rx_payload) noexcept {
 
   gnss_data_t gnss_data = {};
   bool gnss_position_received = false;
-
-  uint32_t uart_timeout = osKernelGetTickCount();
 
   uint32_t tick_count = osKernelGetTickCount();
   constexpr uint32_t tick_update = sysGetTickFreq() / TELEMETRY_SAMPLING_FREQ;
@@ -216,16 +203,18 @@ void Telemetry::ParseRxMessage(packed_rx_msg_t* rx_payload) noexcept {
     // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
     SendTxPayload(reinterpret_cast<uint8_t*>(&tx_payload), sizeof(packed_tx_msg_t));
 
-    if ((tick_count - uart_timeout) > 60000) {
-      uart_timeout = tick_count;
-      HAL_UART_Receive_IT(&TELEMETRY_UART_HANDLE, &uart_char, 1);
-    }
-
-    /* Check for data from the Telemetry MCU */
-    while (stream_length(&uart_stream) > 1) {
+    // Discard a partial frame if reception was interrupted. Never splice bytes across a gap.
+    while (true) {
       uint8_t ch{0};
-      uart_timeout = tick_count;
-      stream_read_byte(&uart_stream, &ch);
+      const auto result = telemetry_uart::ReadByte(ch);
+      if (result == telemetry_uart::ReadResult::kEmpty) {
+        break;
+      }
+      if (result == telemetry_uart::ReadResult::kGap) {
+        uart_index = 0;
+        state = STATE_OP;
+        continue;
+      }
       switch (state) {
         case STATE_OP:
           valid_op = CheckValidOpCode(ch);
@@ -242,6 +231,8 @@ void Telemetry::ParseRxMessage(packed_rx_msg_t* rx_payload) noexcept {
             } else {
               state = STATE_CRC;
             }
+          } else {
+            state = STATE_OP;
           }
           break;
         case STATE_DATA:
@@ -256,7 +247,7 @@ void Telemetry::ParseRxMessage(packed_rx_msg_t* rx_payload) noexcept {
         case STATE_CRC: {
           const uint8_t crc = crc8(uart_buffer, uart_index + 2);
           if (crc == ch) {
-            gnss_position_received = Parse(uart_buffer[INDEX_OP], &uart_buffer[2], uart_buffer[INDEX_LEN], &gnss_data);
+            gnss_position_received |= Parse(uart_buffer[INDEX_OP], &uart_buffer[2], uart_buffer[INDEX_LEN], &gnss_data);
           }
           uart_index = 0;
           state = STATE_OP;
@@ -378,7 +369,7 @@ void Telemetry::SendLinkPhrase() noexcept {
   memcpy(&out[2], &uplink_phrase_crc, 4);
   out[6] = crc8(out, 6);
 
-  HAL_UART_Transmit(&TELEMETRY_UART_HANDLE, out, 7, 2);
+  telemetry_uart::Transmit(out, 7);
 }
 
 void Telemetry::SendSettings(uint8_t command, uint8_t value) noexcept {
@@ -388,7 +379,7 @@ void Telemetry::SendSettings(uint8_t command, uint8_t value) noexcept {
   out[2] = value;
   out[3] = crc8(out, 3);
 
-  HAL_UART_Transmit(&TELEMETRY_UART_HANDLE, out, 4, 2);
+  telemetry_uart::Transmit(out, 4);
 }
 
 void Telemetry::RequestVersionNum() noexcept {
@@ -401,7 +392,7 @@ void Telemetry::RequestVersionNum() noexcept {
   out[1] = 0;
   out[2] = crc8(out, 2);
 
-  HAL_UART_Transmit(&TELEMETRY_UART_HANDLE, out, 3, 2);
+  telemetry_uart::Transmit(out, 3);
 }
 
 void Telemetry::SendEnable() noexcept {
@@ -410,7 +401,7 @@ void Telemetry::SendEnable() noexcept {
   out[1] = 0;
   out[2] = crc8(out, 2);
 
-  HAL_UART_Transmit(&TELEMETRY_UART_HANDLE, out, 3, 2);
+  telemetry_uart::Transmit(out, 3);
 }
 
 void Telemetry::SendDisable() noexcept {
@@ -419,7 +410,7 @@ void Telemetry::SendDisable() noexcept {
   out[1] = 0;
   out[2] = crc8(out, 2);
 
-  HAL_UART_Transmit(&TELEMETRY_UART_HANDLE, out, 3, 2);
+  telemetry_uart::Transmit(out, 3);
 }
 
 void Telemetry::SendTxPayload(uint8_t* payload, uint32_t length) noexcept {
@@ -428,15 +419,7 @@ void Telemetry::SendTxPayload(uint8_t* payload, uint32_t length) noexcept {
   out[1] = static_cast<uint8_t>(length);
   memcpy(&out[2], payload, length);
   out[length + 2] = crc8(out, length + 2);
-  HAL_UART_Transmit(&TELEMETRY_UART_HANDLE, out, length + 3, 2);
-}
-
-extern "C" void HAL_UART_RxCpltCallback(UART_HandleTypeDef* huart) {
-  if (huart == &TELEMETRY_UART_HANDLE) {
-    const uint8_t tmp = uart_char;
-    HAL_UART_Receive_IT(&TELEMETRY_UART_HANDLE, &uart_char, 1);
-    stream_write_byte(&uart_stream, tmp);
-  }
+  telemetry_uart::Transmit(out, static_cast<uint16_t>(length + 3));
 }
 
 }  // namespace task
