@@ -15,7 +15,8 @@ constexpr uint32_t kTxTimeoutMs = 4;
 
 // NOLINTBEGIN(cppcoreguidelines-avoid-non-const-global-variables)
 uint8_t rx_byte;
-uint8_t buffer[40];
+// GNSS and link messages can arrive together between 100 ms reads. Allow two 57-byte bursts.
+uint8_t buffer[128];
 fifo_t fifo{.head = 0, .tail = 0, .used = 0, .size = sizeof(buffer), .buf = buffer, .mutex = false};
 bool receive_started = false;
 volatile bool rx_gap = false;
