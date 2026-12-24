@@ -162,7 +162,17 @@ int main() {
   send();
   check_recovered();
 
-  for (unsigned i = 0; i < 41; ++i) {
+  // A 41-byte burst on the bench overflowed the original FIFO. Cover two full message groups.
+  for (unsigned i = 0; i < 114; ++i) {
+    receive(i);
+  }
+  send();
+  for (unsigned i = 0; i < 114; ++i) {
+    expect_byte(i);
+  }
+  assert(ReadByte(value) == ReadResult::kEmpty);
+
+  for (unsigned i = 0; i < 129; ++i) {
     receive(i);
   }
   send();
