@@ -41,8 +41,6 @@ namespace task {
 
   log_debug("Recorder Task Started...\n");
 
-  uint16_t bytes_remaining = 0;
-
   lfs_file_t current_flight_file;
   char current_flight_filename[MAX_FILENAME_SIZE] = {};
 
@@ -109,64 +107,62 @@ namespace task {
         rec_elem_t curr_log_elem{};
         uint32_t sync_counter = 0;
         log_info("Started writing to flash");
+        bool draining = false;
+        uint32_t remaining = 0;
         while (true) {
-          /* TODO: check if this should be < or <= */
-          while (rec_buffer_idx < REC_BUFFER_LEN) {
-            // uint32_t curr_elem_count = osMessageQueueGetCount(rec_queue);
-            // if (max_elem_count < curr_elem_count) {
-            //  max_elem_count = curr_elem_count;
-            //  log_warn("max_queued_elems: %lu", max_elem_count);
-            //}
+          // A full queue can prevent insertion of the delimiter. In that case bound the
+          // drain so incoming preflight data cannot keep the old file open indefinitely.
+          if (!draining && osMessageQueueGetCount(rec_cmd_queue) > 0) {
+            remaining = osMessageQueueGetCount(rec_queue);
+            draining = true;
+          }
+          if (draining && remaining == 0) {
+            break;
+          }
 
-            /* Wait 100 ticks to receive a recording element */
-            if (osMessageQueueGet(rec_queue, &curr_log_elem, nullptr, 100U) == osOK) {
-              write_value(&curr_log_elem, rec_buffer, &rec_buffer_idx, &curr_log_elem_size);
-            } else {
-              if (global_recorder_status < REC_FILL_QUEUE) {
-                log_warn("global_recorder_status < REC_FILL_QUEUE, breaking out of the queue loop.");
-              } else {
-                log_error("Something wrong with the recording queue!");
-              }
+          const auto status = osMessageQueueGet(rec_queue, &curr_log_elem, nullptr, draining ? 0U : 100U);
+          if (status == osOK) {
+            if (curr_log_elem.rec_type == REC_STOP_MARKER) {
               break;
             }
-          }
+            if (draining) {
+              --remaining;
+            }
+            write_value(&curr_log_elem, rec_buffer, &rec_buffer_idx, &curr_log_elem_size);
+            if (rec_buffer_idx < REC_BUFFER_LEN) {
+              continue;
+            }
 
-          const int32_t sz =
-              lfs_file_write(&lfs, &current_flight_file, rec_buffer, static_cast<lfs_size_t>(REC_BUFFER_LEN));
+            const int32_t sz =
+                lfs_file_write(&lfs, &current_flight_file, rec_buffer, static_cast<lfs_size_t>(REC_BUFFER_LEN));
+            if (sz != REC_BUFFER_LEN) {
+              add_error(CATS_ERR_LOG_FULL);
+            }
 
-          /* Writing less than REC_BUFFER_LEN bytes indicates that there is not enough space left on the flash chip. */
-          if ((sz > 0) && (static_cast<uint32_t>(sz) < static_cast<lfs_size_t>(REC_BUFFER_LEN))) {
-            add_error(CATS_ERR_LOG_FULL);
-          }
+            if ((++sync_counter % 32) == 0) {
+              lfs_file_sync(&lfs, &current_flight_file);
+            }
 
-          ++sync_counter;
-          /* Check for a new command */
-          if ((sync_counter % 32) == 0) {
-            lfs_file_sync(&lfs, &current_flight_file);
-          }
-          // log_info("lfw synced");
-          // log_info("written to file: %ld", sz);
-
-          /* reset log buffer index */
-          if (rec_buffer_idx > REC_BUFFER_LEN) {
-            bytes_remaining = rec_buffer_idx - REC_BUFFER_LEN;
-            rec_buffer_idx = bytes_remaining;
-          } else {
-            rec_buffer_idx = 0;
-          }
-
-          if (rec_buffer_idx > 0) {
-            // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
-            memcpy(rec_buffer, reinterpret_cast<uint8_t *>(&curr_log_elem) + curr_log_elem_size - bytes_remaining,
-                   bytes_remaining);
-          }
-          /* Check for a new command */
-          if (osMessageQueueGetCount(rec_cmd_queue) > 0) {
-            lfs_file_sync(&lfs, &current_flight_file);
-            /* breaks out of the inner while loop */
+            // Carry the rest of a split record into the next page.
+            rec_buffer_idx -= REC_BUFFER_LEN;
+            if (rec_buffer_idx > 0) {
+              // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
+              memcpy(rec_buffer, reinterpret_cast<uint8_t *>(&curr_log_elem) + curr_log_elem_size - rec_buffer_idx,
+                     rec_buffer_idx);
+            }
+          } else if (draining) {
             break;
           }
         }
+
+        // A timeout or stop can leave a partially filled page, including part of a split record.
+        if (rec_buffer_idx > 0) {
+          const int32_t tail = lfs_file_write(&lfs, &current_flight_file, rec_buffer, rec_buffer_idx);
+          if (tail != rec_buffer_idx) {
+            add_error(CATS_ERR_LOG_FULL);
+          }
+        }
+        lfs_file_sync(&lfs, &current_flight_file);
       } break;
       case REC_CMD_WRITE_STOP: {
         log_info("Stopped writing to flash");

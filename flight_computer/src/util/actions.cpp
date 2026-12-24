@@ -138,6 +138,10 @@ bool set_recorder_state(int16_t state) {
       break;
     case REC_WRITE_TO_FLASH:
       if ((new_rec_state == REC_OFF) || (new_rec_state == REC_FILL_QUEUE)) {
+        // Delimit the flight in FIFO order even if flash is busy when the command arrives.
+        // If the data queue is full, the recorder drains a bounded backlog on the stop command.
+        const rec_elem_t end_of_flight{.ts = 0, .rec_type = REC_STOP_MARKER, .u = {}};
+        (void)osMessageQueuePut(rec_queue, &end_of_flight, 0U, 0U);
         rec_cmd = REC_CMD_WRITE_STOP;
         const osStatus_t ret = osMessageQueuePut(rec_cmd_queue, &rec_cmd, 0U, 10U);
         if (ret != osOK) {
