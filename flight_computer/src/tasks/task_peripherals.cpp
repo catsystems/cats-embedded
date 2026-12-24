@@ -4,96 +4,174 @@
 
 #include "tasks/task_peripherals.hpp"
 #include "cmsis_os.h"
-#include "config/cats_config.hpp"
+#include <atomic>
 #include "config/globals.hpp"
 #include "flash/recorder.hpp"
 #include "util/actions.hpp"
-#include "util/enum_str_maps.hpp"
+#include "util/error_handler.hpp"
+#include "FreeRTOS.h"
+#include "task.h"
 #include "util/log.h"
 #include "util/types.hpp"
 
 const uint32_t EVENT_QUEUE_SIZE = 16;
 
-namespace task {
+namespace {
+uint32_t session_counter{};
+std::atomic<uint32_t> armed_session{0};
+uint32_t delivered{};
 
-/**
- * @brief Function implementing the task_state_est thread.
- * @param argument: Not used
- * @retval None
- */
-// NOLINTNEXTLINE(readability-convert-member-functions-to-static)
-[[noreturn]] void Peripherals::Run() noexcept {
-  cats_event_e curr_event{EV_CALIBRATE};
-  while (true) {
-    if (osMessageQueueGet(event_queue, &curr_event, nullptr, osWaitForever) == osOK) {
-      /* Start Timer if the Config says so */
-      for (uint32_t i = 0; i < NUM_TIMERS; i++) {
-        if ((ev_timers[i].timer_id != nullptr) && (curr_event == ev_timers[i].timer_init_event)) {
-          if (osTimerStart(ev_timers[i].timer_id, ev_timers[i].timer_duration_ticks) != osOK) {
-            log_warn("Starting TIMER %lu with event %lu failed.", i, curr_event);
-          }
-        }
-      }
+bool current(const peripheral_event_t& request) {
+  return request.session == 0 ? flight_mode_active : test_mode_active && request.session == armed_session;
+}
 
-      /* Arm the pyro channels when going into ready */
-      if (curr_event >= EV_READY) {
-        HAL_GPIO_WritePin(PYRO_EN_GPIO_Port, PYRO_EN_Pin, GPIO_PIN_SET);
-      }
-      /* Disarm the pyro channels when going into calibrating */
-      else if (curr_event == EV_CALIBRATE) {
-        HAL_GPIO_WritePin(PYRO_EN_GPIO_Port, PYRO_EN_Pin, GPIO_PIN_RESET);
-      }
-
-      peripheral_act_t* action_list = event_action_map[curr_event].action_list;
-      const uint8_t num_actions = event_action_map[curr_event].num_actions;
-      for (uint32_t i = 0; i < num_actions; ++i) {
-        const timestamp_t curr_ts = osKernelGetTickCount();
-        /* get the actuator function */
-        peripheral_act_fp curr_fp = action_table[action_list[i].action];
-        if (curr_fp != nullptr) {
-          log_error("EXECUTING EVENT: %s, ACTION: %s, ACTION_ARG: %d", GetStr(curr_event, event_map),
-                    GetStr(action_list[i].action, action_map), action_list[i].action_arg);
-          /* call the actuator function */
-          curr_fp(action_list[i].action_arg);
-          event_info_t event_info = {.event = curr_event, .action = action_list[i]};
-          record(curr_ts, EVENT_INFO, &event_info);
-        }
-      }
-      if (num_actions == 0) {
-        log_error("EXECUTING EVENT: %s, ACTION: %s", GetStr(curr_event, event_map),
-                  GetStr(action_list[0].action, action_map));
-        const timestamp_t curr_ts = osKernelGetTickCount();
-        event_info_t event_info = {.event = curr_event, .action = {ACT_NO_OP}};
-        record(curr_ts, EVENT_INFO, &event_info);
+// All producers run in task context. Serialize the nonblocking put and its
+// acknowledgement so the timer service and FSM cannot admit a duplicate.
+osStatus_t enqueue(peripheral_event_t request, bool unique, bool timer) {
+  if (request.event >= NUM_EVENTS) {
+    return osErrorParameter;
+  }
+  const int32_t lock = osKernelLock();
+  if (lock < 0) {
+    return osError;
+  }
+  osStatus_t result = osOK;
+  const bool custom = request.event == EV_CUSTOM_1 || request.event == EV_CUSTOM_2;
+  const uint32_t bit = 1U << request.event;
+  if (!current(request) || (timer && flight_mode_active && !(delivered & (1U << EV_READY)))) {
+    result = osErrorResource;
+  } else if (!unique || !(delivered & bit)) {
+    // Leave one place for each non-repeatable phase even during a custom-event loop.
+    if (flight_mode_active && custom && osMessageQueueGetSpace(event_queue) <= EV_TOUCHDOWN + 1U) {
+      result = osErrorResource;
+    } else {
+      result = osMessageQueuePut(event_queue, &request, 0U, 0U);
+      if (result == osOK && unique && !custom) {
+        delivered = request.event == EV_TOUCHDOWN ? UINT32_MAX : delivered | bit;
       }
     }
   }
+  if (lock == 0) {
+    osKernelUnlock();
+  }
+  if (result != osOK) {
+    add_error(CATS_ERR_EVENT);
+  }
+  return result;
 }
 
-}  // namespace task
+void start_timers(const peripheral_event_t& request) {
+  for (auto& timer : ev_timers) {
+    if (timer.timer_id == nullptr || request.event != timer.timer_init_event) {
+      continue;
+    }
+    // Do not reuse a pending callback's identity across test sessions.
+    const int32_t lock = osKernelLock();
+    if (lock < 0) {
+      add_error(CATS_ERR_EVENT);
+      continue;
+    }
+    const bool available = timer.test_session == 0 || timer.test_session == request.session;
+    bool started = false;
+    if (current(request) && available) {
+      const uint32_t old = timer.test_session;
+      timer.test_session = request.session;
+      started = osTimerStart(timer.timer_id, timer.timer_duration_ticks) == osOK;
+      if (!started) {
+        timer.test_session = old;
+      }
+    }
+    if (lock == 0) {
+      osKernelUnlock();
+    }
+    if (!started) {
+      add_error(CATS_ERR_EVENT);
+    }
+  }
+}
+}  // namespace
+
+uint32_t active_test_session() {
+  return armed_session.load();
+}
+
+void set_test_session_armed(bool armed) {
+  if (!test_mode_active) {
+    return;
+  }
+  taskENTER_CRITICAL();
+  if (!armed) {
+    armed_session = 0;
+    HAL_GPIO_WritePin(PYRO_EN_GPIO_Port, PYRO_EN_Pin, GPIO_PIN_RESET);
+    HAL_GPIO_WritePin(PYRO1_GPIO_Port, PYRO1_Pin, GPIO_PIN_RESET);
+    HAL_GPIO_WritePin(PYRO2_GPIO_Port, PYRO2_Pin, GPIO_PIN_RESET);
+    HAL_GPIO_WritePin(IO1_GPIO_Port, IO1_Pin, GPIO_PIN_RESET);
+  } else if (armed_session == 0) {
+    if (++session_counter == 0) {
+      ++session_counter;
+    }
+    armed_session = session_counter;
+    HAL_GPIO_WritePin(PYRO_EN_GPIO_Port, PYRO_EN_Pin, GPIO_PIN_SET);
+  }
+  taskEXIT_CRITICAL();
+}
 
 osStatus_t trigger_event(cats_event_e ev, bool event_unique) {
-  /* Used to track if an event was already fired. The n'th bit is the n'th event */
-  static uint32_t event_tracking = 0U;
+  if (event_unique != flight_mode_active) {
+    return osErrorResource;
+  }
+  return enqueue({ev, event_unique ? 0U : active_test_session()}, event_unique, false);
+}
 
-  /* Check if the event was already triggered. If it was, ignore */
-  if (event_unique) {
-    if (static_cast<bool>(event_tracking & (1U << static_cast<uint32_t>(ev)))) {
-      return osOK;
+osStatus_t trigger_timer_event(cats_event_e event, uint32_t session) {
+  return enqueue({event, session}, session == 0, true);
+}
+
+namespace task {
+
+[[noreturn]] void Peripherals::Run() noexcept {
+  peripheral_event_t request{};
+  while (true) {
+    if (osMessageQueueGet(event_queue, &request, nullptr, osWaitForever) != osOK ||
+        request.event >= NUM_EVENTS || event_action_map == nullptr || !current(request)) {
+      continue;
     }
 
-    /* Set the event to done, only custom events can be repeated */
-    if ((ev != EV_CUSTOM_1) && (ev != EV_CUSTOM_2)) {
-      event_tracking |= 1U << ev;
+    const auto event = request.event;
+    start_timers(request);
+    // Only the flight READY transition may supply power in normal operation.
+    if (flight_mode_active && event == EV_READY) {
+      HAL_GPIO_WritePin(PYRO_EN_GPIO_Port, PYRO_EN_Pin, GPIO_PIN_SET);
     }
 
-    /* If Touchdown is triggered, prevent further actions from being triggered */
-    if (ev == EV_TOUCHDOWN) {
-      event_tracking = 0xFFFFFFFF;
+    const auto& entry = event_action_map[event];
+    if (entry.num_actions == 0) {
+      event_info_t info = {.event = event, .action = {ACT_NO_OP}};
+      record(osKernelGetTickCount(), EVENT_INFO, &info);
+    }
+    for (uint32_t i = 0; i < entry.num_actions && current(request); ++i) {
+      const auto timestamp = osKernelGetTickCount();
+      const auto& action = entry.action_list[i];
+      if (action.action >= NUM_ACTION_FUNCTIONS || action_table[action.action] == nullptr) {
+        add_error(CATS_ERR_EVENT);
+        break;
+      }
+      const auto run = action_table[action.action];
+      // Revalidate immediately before touching a test output. Never hold
+      // the critical section across a delay or a recorder command.
+      if (request.session != 0 && action.action != ACT_OS_DELAY && action.action != ACT_SET_RECORDER_STATE) {
+        taskENTER_CRITICAL();
+        const bool executed = current(request) && run(action.action_arg);
+        taskEXIT_CRITICAL();
+        if (!executed) {
+          break;
+        }
+      } else if (request.session == 0 || action.action == ACT_OS_DELAY) {
+        run(action.action_arg);
+      }
+      event_info_t info = {.event = event, .action = action};
+      record(timestamp, EVENT_INFO, &info);
     }
   }
-
-  log_warn("Event %lu Queued", ev);
-  /* TODO: check if timeout should be 0 here */
-  return osMessageQueuePut(event_queue, &ev, 0U, 10U);
 }
+}  // namespace task

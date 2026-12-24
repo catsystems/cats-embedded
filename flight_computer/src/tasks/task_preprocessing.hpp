@@ -5,6 +5,7 @@
 #pragma once
 
 #include "task.hpp"
+#include "control/preflight.hpp"
 
 #include "task_sensor_read.hpp"
 #include "util/error_handler.hpp"
@@ -17,6 +18,7 @@ class Preprocessing final : public Task<Preprocessing, 512> {
  public:
   explicit Preprocessing(const SensorRead& task_sensor_read) : m_task_sensor_read(task_sensor_read) {}
   [[nodiscard]] state_estimation_input_t GetEstimationInput() const noexcept;
+  [[nodiscard]] FlightSample GetFlightSample() const noexcept;
   [[nodiscard]] SI_data_t GetSIData() const noexcept;
 
  private:
@@ -34,6 +36,7 @@ class Preprocessing final : public Task<Preprocessing, 512> {
   imu_data_t m_imu_data[NUM_IMU]{};
   baro_data_t m_baro_data[NUM_BARO]{};
 
+  FlightSample m_sample{};
   SI_data_t m_si_data = {};
   SI_data_t m_si_data_old = {.acc = {.x = GRAVITY, .y = 0.0F, .z = 0.0F}, .pressure = P_INITIAL};
 

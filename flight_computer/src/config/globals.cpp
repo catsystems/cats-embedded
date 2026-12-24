@@ -34,7 +34,10 @@ volatile bool global_usb_detection = false;
 volatile bool usb_device_initialized = false;
 volatile bool usb_communication_complete = false;
 volatile bool simulation_started = false;
-volatile bool imu_initialized[NUM_IMU] = {false};
+bool flight_mode_active = false;
+bool test_mode_active = false;
+bool imu_initialized[NUM_IMU]{};
+bool baro_initialized[NUM_BARO]{};
 
 volatile recorder_status_e global_recorder_status = REC_OFF;
 

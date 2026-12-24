@@ -265,75 +265,34 @@ static void cli_cmd_set(const char *cmd_name, char *args) {
         }
       } break;
       case MODE_ARRAY: {
-        const uint8_t array_length = val->config.array.length;
-        char *valPtr = eqptr;
-
-        int i = 0;
-        while (i < array_length && valPtr != nullptr) {
-          // skip spaces
-          valPtr = skip_space(valPtr);
-
-          const void *var_ptr = get_cats_config_member_ptr(&global_cats_config, val);
-
-          // process substring starting at valPtr
-          // note: no need to copy substrings for atoi()
-          //       it stops at the first character that cannot be converted...
-          // NOLINTBEGIN(google-readability-casting)
-          switch (val->type & VALUE_TYPE_MASK) {
-            default:
-            case VAR_UINT8: {
-              // fetch data pointer
-              uint8_t *data = (uint8_t *)var_ptr + i;
-              // store value
-              *data = static_cast<uint8_t>(atoi(static_cast<const char *>(valPtr)));
-            }
-
-            break;
-            case VAR_INT8: {
-              // fetch data pointer
-              int8_t *data = (int8_t *)var_ptr + i;
-              // store value
-              *data = static_cast<int8_t>(atoi(static_cast<const char *>(valPtr)));
-            }
-
-            break;
-            case VAR_UINT16: {
-              // fetch data pointer
-              uint16_t *data = (uint16_t *)var_ptr + i;
-              // store value
-              *data = static_cast<uint16_t>(atoi(static_cast<const char *>(valPtr)));
-            }
-
-            break;
-            case VAR_INT16: {
-              // fetch data pointer
-              int16_t *data = (int16_t *)var_ptr + i;
-              // store value
-              *data = static_cast<int16_t>(atoi(static_cast<const char *>(valPtr)));
-            }
-
-            break;
-            case VAR_UINT32: {
-              // fetch data pointer
-              uint32_t *data = (uint32_t *)var_ptr + i;
-              // store value
-              *data = static_cast<uint32_t>(strtoul(static_cast<const char *>(valPtr), nullptr, 10));
-            }
-
+        // The CLI arrays are signed action/argument pairs. Stage an entire
+        // row so a short edit cannot leave old actions behind.
+        int16_t row[2 * ACTIONS_PER_EVENT]{};
+        if ((val->type & VALUE_TYPE_MASK) != VAR_INT16 || val->config.array.length != 2 * ACTIONS_PER_EVENT) {
+          break;
+        }
+        char *cursor = eqptr;
+        for (uint32_t i = 0; i < 2 * ACTIONS_PER_EVENT; ++i) {
+          char *end = nullptr;
+          const long number = strtol(cursor, &end, 10);
+          if (end == cursor || number < INT16_MIN || number > INT16_MAX) {
             break;
           }
-          // NOLINTEND(google-readability-casting)
-
-          // find next comma (or end of string)
-          valPtr = strchr(valPtr, ',') + 1;
-
-          i++;
+          row[i] = static_cast<int16_t>(number);
+          end = skip_space(end);
+          if (*end == '\0') {
+            if (i % 2 != 0 || number == ACT_NO_OP) {
+              memcpy(get_cats_config_member_ptr(&global_cats_config, val), row, sizeof(row));
+              value_changed = true;
+            }
+            break;
+          }
+          if (*end != ',') {
+            break;
+          }
+          cursor = end + 1;
         }
-      }
-        // mark as changed
-        value_changed = true;
-
-        break;
+      } break;
       case MODE_STRING: {
         char *val_ptr = eqptr;
         val_ptr = skip_space(val_ptr);
@@ -401,16 +360,24 @@ static void cli_cmd_dump(const char *cmd_name, char *args) {
 
 static void cli_cmd_status(const char *cmd_name [[maybe_unused]], char *args [[maybe_unused]]) {
   cli_printf("System time: %lu ticks\n", osKernelGetTickCount());
-  auto new_enum = static_cast<flight_fsm_e>(osEventFlagsWait(fsm_flag_id, 0xFF, osFlagsNoClear, 0));
+  auto new_enum = fsm_flag_id != nullptr
+                      ? static_cast<flight_fsm_e>(osEventFlagsWait(fsm_flag_id, 0xFF, osFlagsNoClear, 0))
+                      : INVALID;
   if (new_enum > TOUCHDOWN || new_enum < CALIBRATING) {
     new_enum = INVALID;
   }
   cli_printf("State:       %s\n", GetStr(new_enum, fsm_map));
   cli_printf("Voltage:     %.2fV\n", static_cast<double>(battery_voltage()));
-  cli_printf("h: %.2fm, v: %.2fm/s, a: %.2fm/s^2",
-             static_cast<double>(task::global_state_estimation->GetEstimationOutput().height),
-             static_cast<double>(task::global_state_estimation->GetEstimationOutput().velocity),
-             static_cast<double>(task::global_state_estimation->GetEstimationOutput().acceleration));
+  if (task::global_state_estimation != nullptr) {
+    const auto state = task::global_state_estimation->GetEstimationOutput();
+    cli_printf("h: %.2fm, v: %.2fm/s, a: %.2fm/s^2", static_cast<double>(state.height),
+               static_cast<double>(state.velocity), static_cast<double>(state.acceleration));
+  } else {
+    cli_printf(test_mode_active ? "Testing mode" : "Flight inhibited. Check configuration and storage.");
+  }
+  if (get_error_by_tag(CATS_ERR_EVENT)) {
+    cli_printf("\nEvent delivery error");
+  }
 
 #ifdef CATS_DEV
   if (strcmp(args, "--heap") == 0) {

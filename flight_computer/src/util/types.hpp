@@ -68,7 +68,7 @@ struct SI_data_t {
 struct sensor_elimination_t {
   int16_t freeze_counter_imu[NUM_IMU];
   int16_t freeze_counter_baro[NUM_BARO];
-  int16_t last_value_imu[NUM_IMU];
+  vi16_t last_value_imu[NUM_IMU];
   int32_t last_value_baro[NUM_BARO];
   uint8_t faulty_imu[NUM_IMU];
   uint8_t faulty_baro[NUM_BARO];
@@ -103,6 +103,8 @@ struct flight_fsm_t {
   uint32_t memory[3];
   timestamp_t thrust_trigger_time;
   bool state_changed;
+  flight_fsm_e pending_state;
+  uint32_t pending_event;
 };
 
 struct kalman_filter_t {
@@ -207,6 +209,7 @@ struct cats_timer_t {
   cats_event_e execute_event;
   osTimerId_t timer_id;
   uint32_t timer_duration_ticks;
+  uint32_t test_session;
 };
 
 enum battery_type_e : uint8_t { LI_ION = 0, LI_PO, ALKALINE };

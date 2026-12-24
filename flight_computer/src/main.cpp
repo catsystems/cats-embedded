@@ -100,8 +100,10 @@ int main() {
   log_info("LFS initialization complete.");
 
   HAL_Delay(10);
-  load_and_set_config();
-  log_info("Config load complete.");
+  const bool configured = load_and_set_config();
+  if (!configured) {
+    log_error("Flight disabled. Repair configuration and reboot.");
+  }
 
   // After loading the config we can set the servos to the initial position
   servo1.SetPosition(global_cats_config.initial_servo_position[0]);
@@ -121,8 +123,12 @@ int main() {
   }
 
   // Start the pwm channels
-  servo1.Start();
-  servo2.Start();
+  if (configured) {
+    servo1.Start();
+    servo2.Start();
+  }
+  flight_mode_active = configured && !global_cats_config.enable_testing_mode;
+  test_mode_active = configured && global_cats_config.enable_testing_mode;
 
   HAL_Delay(100);
   init_devices(imu, barometer);
@@ -138,12 +144,14 @@ int main() {
 
   rec_queue = osMessageQueueNew(REC_QUEUE_SIZE, sizeof(rec_elem_t), nullptr);
   rec_cmd_queue = osMessageQueueNew(REC_CMD_QUEUE_SIZE, sizeof(rec_cmd_type_e), nullptr);
-  event_queue = osMessageQueueNew(EVENT_QUEUE_SIZE, sizeof(cats_event_e), nullptr);
+  event_queue = osMessageQueueNew(EVENT_QUEUE_SIZE, sizeof(peripheral_event_t), nullptr);
   configASSERT(rec_queue != nullptr && rec_cmd_queue != nullptr && event_queue != nullptr);
 
   static const task::Buzzer& task_buzzer = task::Buzzer::Start(buzzer);
 
-  task::Peripherals::Start();
+  if (configured) {
+    task::Peripherals::Start();
+  }
 
   // NOLINTNEXTLINE(cppcoreguidelines-init-variables) linter is confused
   task::HealthMonitor::Start(task_buzzer);
@@ -151,7 +159,7 @@ int main() {
   static const task::StateEstimation* task_state_estimation_ptr = nullptr;
 
   /* If we are in testing mode, we do not want to start the estimation tasks */
-  if (!global_cats_config.enable_testing_mode) {
+  if (flight_mode_active) {
     task::Recorder::Start();
 
     static const task::SensorRead& task_sensor_read = task::SensorRead::Start(&imu, &barometer);
@@ -166,7 +174,9 @@ int main() {
     task_state_estimation_ptr = &task_state_estimation;
   }
 
-  task::Telemetry::Start(task_state_estimation_ptr, task_buzzer);
+  if (configured) {
+    task::Telemetry::Start(task_state_estimation_ptr, task_buzzer);
+  }
 
   log_info("Task initialization complete.");
 

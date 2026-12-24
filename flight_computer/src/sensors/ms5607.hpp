@@ -8,7 +8,6 @@
 #include "drivers/spi.hpp"
 
 #include <cstdint>
-#include <vector>
 
 namespace sensor {
 
@@ -33,12 +32,16 @@ class Ms5607 {
    */
   [[nodiscard]] bool Init() {
     // Send reset request
-    WriteCommand(static_cast<uint8_t>(Command::kReset));
+    if (!WriteCommand(static_cast<uint8_t>(Command::kReset))) {
+      return false;
+    }
     HAL_Delay(3U);
     // Readout the sensor calibration
     for (uint8_t i = 0U; i < 6U; i++) {
-      uint8_t c[2];
-      ReadData(static_cast<uint8_t>(Command::kPromRead) + (2U * (i + 1)), c, 2U);
+      uint8_t c[2]{};
+      if (!ReadData(static_cast<uint8_t>(Command::kPromRead) + (2U * (i + 1)), c, 2U)) {
+        return false;
+      }
       m_coefficients[i] = (static_cast<uint16_t>(c[0]) << 8U) + static_cast<uint16_t>(c[1]);
     }
     // Check if we received invalid data
@@ -53,18 +56,18 @@ class Ms5607 {
    *
    * @param req The measurement to perform
    */
-  void Prepare(const Request req) {
+  [[nodiscard]] bool Prepare(const Request req) {
     m_last_request = req;
 
-    WriteCommand(static_cast<uint8_t>(req) | static_cast<uint8_t>(Osr::kOsr1024));
+    return WriteCommand(static_cast<uint8_t>(req) | static_cast<uint8_t>(Osr::kOsr1024));
   }
 
   /** Readout the requested measurement */
-  void Read() {
+  [[nodiscard]] bool Read() {
     if (m_last_request == Request::kPressure) {
-      ReadData(static_cast<uint8_t>(Command::kAdcRead), m_pressure, 3U);
+      return ReadData(static_cast<uint8_t>(Command::kAdcRead), m_pressure, 3U);
     } else {
-      ReadData(static_cast<uint8_t>(Command::kAdcRead), m_temperature, 3U);
+      return ReadData(static_cast<uint8_t>(Command::kAdcRead), m_temperature, 3U);
     }
   }
 
@@ -104,12 +107,12 @@ class Ms5607 {
    * @param data pointer to data to store
    * @param length length of read data
    */
-  void ReadData(uint8_t reg, uint8_t *const data, const size_t length) {
+  bool ReadData(uint8_t reg, uint8_t *const data, const size_t length) {
     // Read from the sensor
     m_cs.SetLow();
-    m_spi.Transfer(&reg, 1U);
-    m_spi.Receive(data, length);
+    const bool ok = m_spi.Transfer(&reg, 1U) && m_spi.Receive(data, length);
     m_cs.SetHigh();
+    return ok;
   }
 
   /** Write to a data register of the IMU
@@ -118,11 +121,12 @@ class Ms5607 {
    * @param data data to write
    * @param length length of write data
    */
-  void WriteCommand(uint8_t reg) {
+  bool WriteCommand(uint8_t reg) {
     // Transfer the data
     m_cs.SetLow();
-    m_spi.Transfer(&reg, 1U);
+    const bool ok = m_spi.Transfer(&reg, 1U);
     m_cs.SetHigh();
+    return ok;
   }
 
   /// Sensor commands enum

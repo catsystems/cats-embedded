@@ -68,7 +68,7 @@ void Telemetry::PackTxMessage(uint32_t ts, gnss_data_t* gnss, packed_tx_msg_t* t
     tx_payload->errors |= 0b01'00'00U;
   }
 
-  if (get_error_by_tag(CATS_ERR_CALIB)) {
+  if (get_error_by_tag(CATS_ERR_CALIB) || get_error_by_tag(CATS_ERR_EVENT)) {
     tx_payload->errors |= 0b10'00'00U;
   }
 
@@ -90,6 +90,9 @@ void Telemetry::PackTxMessage(uint32_t ts, gnss_data_t* gnss, packed_tx_msg_t* t
 }
 
 void Telemetry::ParseRxMessage(packed_rx_msg_t* rx_payload) noexcept {
+  if (!test_mode_active || !global_cats_config.telemetry_settings.test_phrase[0]) {
+    return;
+  }
   /* Check if Correct Header */
   if (rx_payload->header != RX_PACKET_HEADER) {
     return;
@@ -105,10 +108,10 @@ void Telemetry::ParseRxMessage(packed_rx_msg_t* rx_payload) noexcept {
 
   /* If the testing is armed, arm pyros */
   if (rx_payload->enable_testing_telemetry) {
-    HAL_GPIO_WritePin(PYRO_EN_GPIO_Port, PYRO_EN_Pin, GPIO_PIN_SET);
+    set_test_session_armed(true);
     m_testing_armed = true;
   } else {
-    HAL_GPIO_WritePin(PYRO_EN_GPIO_Port, PYRO_EN_Pin, GPIO_PIN_RESET);
+    set_test_session_armed(false);
     m_testing_armed = false;
   }
 
@@ -292,7 +295,7 @@ void Telemetry::ParseRxMessage(packed_rx_msg_t* rx_payload) noexcept {
 
     /* Disable the pyro channels if we are in testing mode and the timeout is achieved */
     if ((osKernelGetTickCount() - m_testing_timeout) > 2000 && testing_enabled) {
-      HAL_GPIO_WritePin(PYRO_EN_GPIO_Port, PYRO_EN_Pin, GPIO_PIN_RESET);
+      set_test_session_armed(false);
       m_testing_armed = false;
     }
 
