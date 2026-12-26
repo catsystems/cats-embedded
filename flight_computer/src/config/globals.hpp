@@ -46,7 +46,9 @@ extern event_action_map_elem_t* event_action_map;
 
 // clang-format off
 // __PLATFORMIO_BUILD_DEBUG__ adds '-dbg', CATS_DEV adds '-dev'
-#ifdef __PLATFORMIO_BUILD_DEBUG__
+#if defined(CATS_TRACE)
+    inline constexpr char code_version[] = FIRMWARE_VERSION "-trace";
+#elif defined(__PLATFORMIO_BUILD_DEBUG__)
     #ifdef CATS_DEV
         inline constexpr const char* code_version = FIRMWARE_VERSION "-dbg-dev";
     #else

@@ -7,6 +7,7 @@
 #include "config/globals.hpp"
 #include "util/gnss.hpp"
 #include "util/log.h"
+#include "util/trace_hooks.h"
 
 #include <atomic>
 #include <cmath>
@@ -163,6 +164,7 @@ void record(timestamp_t ts, rec_entry_type_e rec_type_with_id, const void *const
     }
 
     if (osMessageQueuePut(rec_queue, &e, 0U, 0U) != osOK) {
+      CATS_MARK(CATS_TRACE_RECORDER_DROP, CATS_TRACE_NONE, rec_type_with_id);
       // Debugger diagnostic only. Never block a producer or log back into the full queue.
       // NOLINTNEXTLINE(misc-const-correctness) Updated by multiple producers.
       static std::atomic<uint32_t> dropped{0};

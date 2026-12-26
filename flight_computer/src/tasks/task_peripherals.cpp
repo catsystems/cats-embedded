@@ -10,6 +10,7 @@
 #include "util/actions.hpp"
 #include "util/enum_str_maps.hpp"
 #include "util/log.h"
+#include "util/trace_hooks.h"
 #include "util/types.hpp"
 
 const uint32_t EVENT_QUEUE_SIZE = 16;
@@ -26,6 +27,7 @@ namespace task {
   cats_event_e curr_event{EV_CALIBRATE};
   while (true) {
     if (osMessageQueueGet(event_queue, &curr_event, nullptr, osWaitForever) == osOK) {
+      CATS_BEGIN(CATS_OP_EVENT, curr_event);
       /* Start Timer if the Config says so */
       for (uint32_t i = 0; i < NUM_TIMERS; i++) {
         if ((ev_timers[i].timer_id != nullptr) && (curr_event == ev_timers[i].timer_init_event)) {
@@ -66,6 +68,7 @@ namespace task {
         event_info_t event_info = {.event = curr_event, .action = {ACT_NO_OP}};
         record(curr_ts, EVENT_INFO, &event_info);
       }
+      CATS_END(CATS_OP_EVENT, curr_event);
     }
   }
 }
@@ -95,5 +98,7 @@ osStatus_t trigger_event(cats_event_e ev, bool event_unique) {
 
   log_warn("Event %lu Queued", ev);
   /* TODO: check if timeout should be 0 here */
-  return osMessageQueuePut(event_queue, &ev, 0U, 10U);
+  const auto result = osMessageQueuePut(event_queue, &ev, 0U, 10U);
+  CATS_MARK(CATS_TRACE_EVENT_QUEUE, ev, result);
+  return result;
 }

@@ -3,6 +3,7 @@
 /// SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "tasks/task_telemetry.hpp"
+#include "util/trace_hooks.h"
 
 #include <cmath>
 #include <cstring>
@@ -302,6 +303,8 @@ void Telemetry::ParseRxMessage(packed_rx_msg_t* rx_payload) noexcept {
         case STATE_CRC: {
           const uint8_t crc = crc8(uart_buffer, uart_index + 2);
           if (crc == ch) {
+            CATS_MARK(CATS_TRACE_UART_RX, CATS_TRACE_NONE,
+                      (uint32_t{uart_buffer[INDEX_OP]} << 16) | (uint32_t{uart_buffer[INDEX_LEN]} << 8) | ch);
             // Preserve each fix in a burst, including satellite updates following that fix.
             if (gnss_position_received && uart_buffer[INDEX_OP] == CMD_GNSS_LOC) {
               record(tick_count, GNSS_INFO, &gnss_data.position);

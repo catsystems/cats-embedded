@@ -97,6 +97,9 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          # Include the PR merge commit's parents for the optional base comparison.
+          fetch-depth: 2
 
       - name: Check cache
         uses: actions/cache@v6
@@ -116,6 +119,14 @@ jobs:
 
       - name: Install PlatformIO Libraries
         run: pio pkg install --project-dir ${{ matrix.project }}
+
+      - name: Check Vega host tests, lab builds and production without lab
+        if: ${{ matrix.project == 'flight_computer' }}
+        working-directory: flight_computer
+        env:
+          # Always check lab independence. PRs promising no production change also compare to their base.
+          VEGA_CHECK: ${{ contains(github.event.pull_request.body, '[x] Production firmware unchanged') && github.event.pull_request.base.sha || '--build' }}
+        run: lab/check.sh "$VEGA_CHECK"
 
       - name: Build
         shell: bash

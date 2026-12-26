@@ -5,6 +5,7 @@
 #include "util/error_handler.hpp"
 #include "flash/recorder.hpp"
 #include "util/log.h"
+#include "util/trace_hooks.h"
 
 // NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables)
 static uint32_t errors = 0;
@@ -17,6 +18,7 @@ void add_error(cats_error_e err) {
       errors |= err;
 
       error_info_t error_info = {.error = static_cast<cats_error_e>(errors)};
+      CATS_MARK(CATS_TRACE_ERROR_STATE, CATS_TRACE_NONE, error_info.error);
       record(osKernelGetTickCount(), ERROR_INFO, &error_info);
     }
   }
@@ -27,6 +29,7 @@ void clear_error(cats_error_e err) {
     errors &= ~err;
 
     error_info_t error_info = {.error = static_cast<cats_error_e>(errors)};
+    CATS_MARK(CATS_TRACE_ERROR_STATE, CATS_TRACE_NONE, error_info.error);
     record(osKernelGetTickCount(), ERROR_INFO, &error_info);
   }
 }
