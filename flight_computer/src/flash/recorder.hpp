@@ -14,15 +14,14 @@
 
 /** Exported Defines **/
 
-inline constexpr uint16_t REC_QUEUE_SIZE = 512;
+// Keep the rolling history fixed. At ~506 records/s the remaining 1152 slots absorb
+// about 2.27 s of file setup, free-block scans and flash writes without blocking producers.
+inline constexpr uint16_t REC_QUEUE_PRE_THRUSTING_LIMIT = 384;
+inline constexpr uint16_t REC_QUEUE_SIZE = REC_QUEUE_PRE_THRUSTING_LIMIT + 1152;
 
 inline constexpr uint8_t REC_CMD_QUEUE_SIZE = 16;
 
 inline constexpr uint16_t MAX_FILENAME_SIZE = 32;
-
-inline constexpr float REC_QUEUE_PRE_THRUSTING_FILL_RATIO = 0.75F;
-inline constexpr auto REC_QUEUE_PRE_THRUSTING_LIMIT =
-    static_cast<uint32_t>(REC_QUEUE_PRE_THRUSTING_FILL_RATIO * REC_QUEUE_SIZE);
 
 /**
  * A bit mask that specifies where the IDs are located. The IDs occupy the first four bits of the rec_entry_type_e enum.
@@ -48,7 +47,10 @@ inline constexpr uint32_t REC_ID_MASK = 0x0000000F;
 };
 // clang-format on
 
-enum rec_cmd_type_e { REC_CMD_INVALID = 0, REC_CMD_FILL_Q = 1, REC_CMD_FILL_Q_STOP, REC_CMD_WRITE, REC_CMD_WRITE_STOP };
+// Queue-only delimiter. Never written to a flight file.
+inline constexpr auto REC_STOP_MARKER = static_cast<rec_entry_type_e>(0);
+
+enum rec_cmd_type_e { REC_CMD_INVALID = 0, REC_CMD_FILL_Q = 1, REC_CMD_STOP, REC_CMD_WRITE, REC_CMD_REFILL };
 
 struct flight_info_t {
   float32_t height;
@@ -97,6 +99,8 @@ struct rec_elem_t {
   rec_elem_u u;
 };
 
+static_assert(sizeof(rec_elem_t) * REC_QUEUE_SIZE <= 30UL * 1024, "Review the recorder queue's FreeRTOS heap budget");
+
 /* Flight Statistics */
 
 struct flight_stats_t {
@@ -127,6 +131,10 @@ struct flight_stats_t {
 extern flight_stats_t global_flight_stats;
 
 /** Exported Functions **/
+
+// The requested producer state may change before the consumer finishes a stop.
+// Keep readers and new start requests out until the last close has returned.
+bool recorder_busy();
 
 void record(timestamp_t ts, rec_entry_type_e rec_type_with_id, const void *rec_value);
 

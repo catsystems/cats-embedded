@@ -61,7 +61,8 @@ extern uint32_t SystemCoreClock;
 #define configSUPPORT_DYNAMIC_ALLOCATION 1
 // #define configAPPLICATION_ALLOCATED_HEAP          1
 // #define configSTACK_ALLOCATION_FROM_SEPARATE_HEAP 1
-#define configTOTAL_HEAP_SIZE ((size_t)32 * 1024)
+// The recorder queue uses 30 KiB. Keep the original 22 KiB for other RTOS allocations.
+#define configTOTAL_HEAP_SIZE ((size_t)52 * 1024)
 
 /* Hook function related definitions. */
 #define configUSE_IDLE_HOOK 0
