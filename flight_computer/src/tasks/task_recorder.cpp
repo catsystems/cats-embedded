@@ -42,11 +42,21 @@ bool start_recording(lfs_file_t *file) {
     return false;
   }
   const uint32_t next = flight_counter + 1;
-  if (!check_io(lfs_file_open(&lfs, &fc_file, "flight_counter", LFS_O_WRONLY | LFS_O_CREAT))) {
+  // Creating a file commits an empty entry before the first write. Publish the
+  // first counter only after close. Later updates already have a valid old value.
+  constexpr char pending[] = "flight_counter.pending";
+  constexpr char counter[] = "flight_counter";
+  const bool first = flight_counter == 0;
+  constexpr int create = static_cast<unsigned>(LFS_O_WRONLY) | LFS_O_CREAT | LFS_O_TRUNC;
+  const int flags = first ? create : LFS_O_WRONLY;
+  if (!check_io(lfs_file_open(&lfs, &fc_file, first ? pending : counter, flags))) {
     return false;
   }
   const bool saved = check_io(lfs_file_write(&lfs, &fc_file, &next, sizeof(next)), sizeof(next));
   if (!check_io(lfs_file_close(&lfs, &fc_file)) || !saved) {
+    return false;
+  }
+  if (first && !check_io(lfs_rename(&lfs, pending, counter))) {
     return false;
   }
   flight_counter = next;

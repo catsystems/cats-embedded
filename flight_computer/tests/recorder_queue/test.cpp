@@ -30,6 +30,7 @@ bool locked = false;
 bool reject = false;
 bool full_queue = false;
 bool failed = false;
+bool counter_published = false;
 unsigned reads = 0;
 unsigned sidecars = 0;
 unsigned rejected = 0;
@@ -66,6 +67,13 @@ void stop() {
   const bool normal = scenario == "prefill" || scenario == "backlog" || scenario == "split" || scenario == "timeout" ||
                       scenario == "empty" || full_queue;
   assert(failed != normal);
+  if (scenario.starts_with("counter_")) {
+    assert(!counter_published && flight_counter == 0 && written.empty());
+  } else if (scenario == "prefill") {
+    assert(!counter_published && flight_counter == 43);
+  } else {
+    assert(counter_published && flight_counter == 1);
+  }
   if (normal) {
     assert(timed_out == (scenario == "timeout") && written == expected && sidecars == 2);
     assert(rejected == (full_queue ? 100U : 0U));
@@ -192,12 +200,18 @@ osStatus_t osMessageQueueGet(osMessageQueueId_t queue, void* out, uint8_t*, uint
 int lfs_file_open(lfs_t*, lfs_file_t* file, const char* name, int flags) {
   assert(recorder_busy() && !active_file);
   if (file == &fc_file) {
+    if (flight_counter == 0) {
+      assert(std::string_view(name) == "flight_counter.pending" && (flags & LFS_O_TRUNC));
+    } else {
+      assert(std::string_view(name) == "flight_counter" && flags == LFS_O_WRONLY);
+    }
     if (scenario == "counter_open") {
       return LFS_ERR_IO;
     }
   } else {
     assert(flags & LFS_O_EXCL);
     if (std::string_view(name).starts_with("flights/")) {
+      assert(counter_published || scenario == "prefill");
       if (scenario == "file_open") {
         return LFS_ERR_EXIST;
       }
@@ -212,6 +226,14 @@ int lfs_file_open(lfs_t*, lfs_file_t* file, const char* name, int flags) {
   return 0;
 }
 
+int lfs_rename(lfs_t*, const char* from, const char* to) {
+  assert(!active_file && !counter_published && !failed && flight_counter == 0);
+  assert(std::string_view(from) == "flight_counter.pending" && std::string_view(to) == "flight_counter");
+  if (scenario == "counter_rename") return LFS_ERR_IO;
+  counter_published = true;
+  return 0;
+}
+
 int lfs_file_sync(lfs_t*, lfs_file_t* file) {
   assert(!failed && file == active_file);
   // Each successful checkpoint must end on a full 17-byte GNSS record.
@@ -223,6 +245,7 @@ int lfs_file_sync(lfs_t*, lfs_file_t* file) {
 
 lfs_ssize_t lfs_file_write(lfs_t*, lfs_file_t* file, const void* data, lfs_size_t size) {
   assert(file == active_file);
+  if (file == &fc_file && scenario == "counter_write") return size - 1;
   if (file == flight_file) {
     assert(!failed && size > 0 && size < 256 + sizeof(rec_elem_t));
     if ((scenario == "header" && written.empty()) || (scenario == "page" && size >= 256) ||
@@ -264,6 +287,7 @@ int main(int argc, char** argv) {
   global_cats_config.rec_mask = UINT32_MAX;
   expected.insert(expected.end(), code_version, code_version + sizeof(code_version));
   if (scenario == "prefill") {
+    flight_counter = 42;
     assert(set_recorder_state(REC_FILL_QUEUE));
     for (unsigned i = 1; i <= 500; ++i) {
       enqueue(i, i > 116);
