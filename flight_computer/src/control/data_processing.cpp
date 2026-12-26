@@ -6,6 +6,10 @@
 
 #include "config/control_config.hpp"
 
+#ifdef CATS_ESTIMATOR_EXPERIMENT
+#include "experimental_atmosphere.hpp"
+#endif
+
 #include <cstring>
 
 /* a temporary variable "tmp" must be defined beforehand to use these macros */
@@ -118,7 +122,11 @@ float32_t median(float32_t input_array[]) {
 
 /* Todo: Huge Ass comment describing this formula */
 float32_t calculate_height(float32_t pressure) {
+#ifdef CATS_ESTIMATOR_EXPERIMENT
+  return experimental::pressure_height(pressure, P_INITIAL);
+#else
   return (-(powf(pressure / P_INITIAL, (1 / 5.257F)) - 1) * (TEMPERATURE_0 + 273.15F) / 0.0065F);
+#endif
 }
 
 /* Todo: Huge Ass comment describing Barometric Liftoff Detection */
