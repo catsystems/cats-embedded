@@ -18,7 +18,6 @@
 
 #include "flash/lfs_custom.hpp"
 
-
 #define CMA_TIME EMFAT_ENCODE_CMA_TIME(1U, 1U, 2023U, 13U, 0U, 0U)
 #define CMA \
   { CMA_TIME, CMA_TIME, CMA_TIME }
@@ -36,18 +35,11 @@ static bool lfs_read_file(uint8_t *dest, int size, uint32_t offset, emfat_entry_
     return false;
   }
   const auto length = static_cast<lfs_ssize_t>(std::min<uint32_t>(size, entry->curr_size - offset));
-  const bool ok = lfs_file_size(&lfs, &file) == static_cast<lfs_soff_t>(entry->curr_size) &&
-                  lfs_file_seek(&lfs, &file, offset, LFS_SEEK_SET) == static_cast<lfs_soff_t>(offset) &&
-                  lfs_file_read(&lfs, &file, dest, length) == length;
+  const bool ok =
+      lfs_file_size(&lfs, &file) == static_cast<lfs_soff_t>(entry->curr_size) &&
+      lfs_file_seek(&lfs, &file, static_cast<lfs_soff_t>(offset), LFS_SEEK_SET) == static_cast<lfs_soff_t>(offset) &&
+      lfs_file_read(&lfs, &file, dest, length) == length;
   return lfs_file_close(&lfs, &file) == 0 && ok;
-}
-
-static bool memory_read_proc(uint8_t *dest, int size, uint32_t offset, emfat_entry_t *entry) {
-  if (offset < entry->curr_size) {
-    const auto length = std::min<uint32_t>(size, entry->curr_size - offset);
-    memcpy(dest, reinterpret_cast<const uint8_t *>(entry->user_data) + offset, length);
-  }
-  return true;
 }
 
 static const char readme_file[] =
@@ -57,6 +49,14 @@ static const char readme_file[] =
     "You can find the latest version on our Github: https://github.com/catsystems/cats-configurator/releases\r\n\r\n"
     "The number of logs exposed via Mass Storage Controller is limited to 50 flight log files and 50 stats files.\r\n";
 #define README_SIZE_BYTES (sizeof(readme_file) - 1)
+
+static bool readme_read_proc(uint8_t *dest, int size, uint32_t offset, emfat_entry_t *entry) {
+  if (offset < entry->curr_size) {
+    const auto length = std::min<uint32_t>(size, entry->curr_size - offset);
+    memcpy(dest, readme_file + offset, length);
+  }
+  return true;
+}
 
 constexpr uint8_t PREDEFINED_ENTRY_COUNT = 2;
 constexpr uint8_t README_FILE_IDX = 1;
@@ -71,36 +71,34 @@ static_assert(kMaxNumVisibleLogs > 0 && kMaxNumVisibleLogs % 2 == 0,
 // NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables)
 static char logNames[EMFAT_MAX_ENTRY][8 + 1 + 3 + 1] = {"", "readme.txt"};
 
-static const emfat_entry_t entriesPredefined[] = {
-    {
-        logNames[0],  // name
-        true,         // dir
-        ATTR_DIR,     // attr
-        0,            // level
-        0,            // offset
-        0,            // number
-        0,            // curr_size
-        0,            // max_size
-        0,            // user_data
-        CMA,          // cma_time[3]
-        nullptr,      // readcb
-        nullptr       // writecb
-    },
-    {
-        logNames[1],        // name
-        false,              // dir
-        ATTR_READ,          // attr
-        1,                  // level
-        0,                  // offset
-        0,                  // number
-        README_SIZE_BYTES,  // curr_size
-        README_SIZE_BYTES,  // max_size
-        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast,google-runtime-int)
-        reinterpret_cast<long>(readme_file),  // user_data
-        CMA,                                  // cma_time[3]
-        memory_read_proc,                     // readcb
-        nullptr                               // writecb
-    }};
+static const emfat_entry_t entriesPredefined[] = {{
+                                                      logNames[0],  // name
+                                                      true,         // dir
+                                                      ATTR_DIR,     // attr
+                                                      0,            // level
+                                                      0,            // offset
+                                                      0,            // number
+                                                      0,            // curr_size
+                                                      0,            // max_size
+                                                      0,            // user_data
+                                                      CMA,          // cma_time[3]
+                                                      nullptr,      // readcb
+                                                      nullptr       // writecb
+                                                  },
+                                                  {
+                                                      logNames[1],        // name
+                                                      false,              // dir
+                                                      ATTR_READ,          // attr
+                                                      1,                  // level
+                                                      0,                  // offset
+                                                      0,                  // number
+                                                      README_SIZE_BYTES,  // curr_size
+                                                      README_SIZE_BYTES,  // max_size
+                                                      0,                  // user_data
+                                                      CMA,                // cma_time[3]
+                                                      readme_read_proc,   // readcb
+                                                      nullptr             // writecb
+                                                  }};
 
 // NOLINTBEGIN(cppcoreguidelines-avoid-non-const-global-variables)
 // emfat_init scans through the last entry until a null name.

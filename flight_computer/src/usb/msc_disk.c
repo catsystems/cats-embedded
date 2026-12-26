@@ -38,6 +38,7 @@ void tud_msc_inquiry_cb(uint8_t lun, uint8_t vendor_id[8], uint8_t product_id[16
 // return true allowing host to read/write this LUN e.g SD card inserted
 bool tud_msc_test_unit_ready_cb(uint8_t lun) {
   (void)lun;
+  // NOLINTNEXTLINE(clang-diagnostic-implicit-function-declaration) PlatformIO passes C++ defines to the C checker.
   return !ejected && emfat_init_files();
 }
 
@@ -46,6 +47,7 @@ bool tud_msc_test_unit_ready_cb(uint8_t lun) {
 void tud_msc_capacity_cb(uint8_t lun, uint32_t* block_count, uint16_t* block_size) {
   (void)lun;
 
+  // NOLINTNEXTLINE(clang-diagnostic-implicit-function-declaration) PlatformIO passes C++ defines to the C checker.
   *block_count = ejected ? 0 : emfat_capacity_sectors();
   *block_size = 512;
 }

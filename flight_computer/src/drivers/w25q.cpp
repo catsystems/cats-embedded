@@ -17,9 +17,9 @@ w25q_t w25q{};
 #define W25Q_CMD_ENTER_4_BYTE_ADDR_MODE 0xB7
 
 /* Status registers */
-#define W25Q_CMD_READ_STATUS_REG1  0x05
-#define W25Q_CMD_READ_STATUS_REG2  0x35
-#define W25Q_CMD_READ_STATUS_REG3  0x15
+#define W25Q_CMD_READ_STATUS_REG1 0x05
+#define W25Q_CMD_READ_STATUS_REG2 0x35
+#define W25Q_CMD_READ_STATUS_REG3 0x15
 
 /* Erasure commands */
 #define W25Q_CMD_SECTOR_ERASE_4_BYTE_ADDR    0x21
@@ -35,9 +35,9 @@ w25q_t w25q{};
 #define W25Q_CMD_PAGE_PROGRAM_4_BYTE_ADDR 0x12
 
 /* Status register 1 flash busy bit */
-#define W25Q_STATUS_REG1_BUSY 0x01
+#define W25Q_STATUS_REG1_BUSY 0x01U
 /* Status register 1 write enabled bit */
-#define W25Q_STATUS_REG1_WEL 0x02
+#define W25Q_STATUS_REG1_WEL 0x02U
 // NOLINTEND(cppcoreguidelines-macro-usage)
 
 namespace {
@@ -51,6 +51,12 @@ constexpr uint32_t kChipMs = 300000;
 
 // LittleFS serializes filesystem accesses. Fail fast if a raw diagnostic overlaps a flash operation.
 struct Operation {
+  Operation() = default;
+  Operation(const Operation &) = delete;
+  Operation &operator=(const Operation &) = delete;
+  Operation(Operation &&) = delete;
+  Operation &operator=(Operation &&) = delete;
+
   const bool acquired{w25q.lock.exchange(1) == 0};
   ~Operation() {
     if (acquired) {
@@ -60,6 +66,10 @@ struct Operation {
 };
 
 struct ChipSelect {
+  ChipSelect(const ChipSelect &) = delete;
+  ChipSelect &operator=(const ChipSelect &) = delete;
+  ChipSelect(ChipSelect &&) = delete;
+  ChipSelect &operator=(ChipSelect &&) = delete;
   ChipSelect() { HAL_GPIO_WritePin(FLASH_CS_GPIO_Port, FLASH_CS_Pin, GPIO_PIN_RESET); }
   ~ChipSelect() { HAL_GPIO_WritePin(FLASH_CS_GPIO_Port, FLASH_CS_Pin, GPIO_PIN_SET); }
 };
@@ -74,9 +84,8 @@ bool send_command(uint8_t cmd) {
 bool send_address(uint32_t address) {
   uint8_t bytes[] = {static_cast<uint8_t>(address >> 24U), static_cast<uint8_t>(address >> 16U),
                      static_cast<uint8_t>(address >> 8U), static_cast<uint8_t>(address)};
-  return w25q.needs_4_byte_addressing
-             ? HAL_SPI_Transmit(&FLASH_SPI_HANDLE, bytes, 4, kSpiMs) == HAL_OK
-             : HAL_SPI_Transmit(&FLASH_SPI_HANDLE, &bytes[1], 3, kSpiMs) == HAL_OK;
+  return w25q.needs_4_byte_addressing ? HAL_SPI_Transmit(&FLASH_SPI_HANDLE, bytes, 4, kSpiMs) == HAL_OK
+                                      : HAL_SPI_Transmit(&FLASH_SPI_HANDLE, &bytes[1], 3, kSpiMs) == HAL_OK;
 }
 
 w25q_status_e read_register(uint8_t command, uint8_t *data, uint16_t size) {
@@ -96,10 +105,6 @@ w25q_status_e read_id(uint32_t *id) {
   return result;
 }
 
-// If a write transfer fails, CS rising may still start a partial program.
-// Recheck BUSY before the next read, including the first read after a timeout.
-bool may_be_busy = false;
-
 w25q_status_e wait_ready(uint32_t timeout_ms) {
   const auto start = HAL_GetTick();
   uint8_t status{};
@@ -109,10 +114,10 @@ w25q_status_e wait_ready(uint32_t timeout_ms) {
       return result;
     }
     if ((status & W25Q_STATUS_REG1_BUSY) == 0) {
-      may_be_busy = false;
+      w25q.may_be_busy = false;
       return W25Q_OK;
     }
-    may_be_busy = true;
+    w25q.may_be_busy = true;
     if (HAL_GetTick() - start >= timeout_ms) {
       return W25Q_ERR_TIMEOUT;
     }
@@ -137,7 +142,7 @@ w25q_status_e enable_write() {
   if ((status & (W25Q_STATUS_REG1_WEL | W25Q_STATUS_REG1_BUSY)) != W25Q_STATUS_REG1_WEL) {
     return W25Q_ERR_WRITE_ENABLE;
   }
-  may_be_busy = true;
+  w25q.may_be_busy = true;
   return W25Q_OK;
 }
 
@@ -169,7 +174,8 @@ w25q_status_e write_page(uint8_t *buf, uint32_t addr, uint16_t count) {
   }
   {
     const ChipSelect select;
-    if (!transmit(w25q.needs_4_byte_addressing ? W25Q_CMD_PAGE_PROGRAM_4_BYTE_ADDR : W25Q_CMD_PAGE_PROGRAM_3_BYTE_ADDR) ||
+    if (!transmit(w25q.needs_4_byte_addressing ? W25Q_CMD_PAGE_PROGRAM_4_BYTE_ADDR
+                                               : W25Q_CMD_PAGE_PROGRAM_3_BYTE_ADDR) ||
         !send_address(addr)) {
       return W25Q_ERR_TRANSMIT_CMD;
     }
@@ -181,7 +187,7 @@ w25q_status_e write_page(uint8_t *buf, uint32_t addr, uint16_t count) {
 }
 
 w25q_status_e read_page(uint8_t *buf, uint32_t addr, uint16_t count) {
-  if (may_be_busy) {
+  if (w25q.may_be_busy) {
     const auto result = wait_ready(kSectorMs);
     if (result != W25Q_OK) {
       return result;
@@ -285,13 +291,12 @@ w25q_status_e w25q_sector_erase(uint32_t idx) {
                idx, w25q.sector_size, kSectorMs);
 }
 
-w25q_status_e w25q_block_erase_32k(uint32_t idx) {
-  return erase(W25Q_CMD_BLOCK_ERASE_32K, idx, 32U * 1024, kBlockMs);
-}
+w25q_status_e w25q_block_erase_32k(uint32_t idx) { return erase(W25Q_CMD_BLOCK_ERASE_32K, idx, 32UL * 1024, kBlockMs); }
 
 w25q_status_e w25q_block_erase_64k(uint32_t idx) {
-  return erase(w25q.needs_4_byte_addressing ? W25Q_CMD_BLOCK_ERASE_64K_4_BYTE_ADDR : W25Q_CMD_BLOCK_ERASE_64K_3_BYTE_ADDR,
-               idx, w25q.block_size, kBlockMs);
+  return erase(
+      w25q.needs_4_byte_addressing ? W25Q_CMD_BLOCK_ERASE_64K_4_BYTE_ADDR : W25Q_CMD_BLOCK_ERASE_64K_3_BYTE_ADDR, idx,
+      w25q.block_size, kBlockMs);
 }
 
 w25q_status_e w25q_chip_erase() { return erase(W25Q_CMD_CHIP_ERASE, 0, 0, kChipMs); }
@@ -302,7 +307,7 @@ bool w25q_is_sector_empty(uint32_t sector_idx) {
     if (w25q_read_sector(buf, sector_idx, offset, sizeof(buf)) != W25Q_OK) {
       return false;
     }
-    for (uint8_t byte : buf) {
+    for (const uint8_t byte : buf) {
       if (byte != 0xff) {
         return false;
       }

@@ -7,19 +7,21 @@
 #include <cassert>
 #include <optional>
 
+#include "FreeRTOS.h"
 #include "cli/cli.hpp"
 #include "drivers/w25q.hpp"
-#include "util/task_util.hpp"
-#include "FreeRTOS.h"
 #include "semphr.h"
+#include "util/task_util.hpp"
 
 namespace {
+// NOLINTBEGIN(cppcoreguidelines-avoid-non-const-global-variables)
 StaticSemaphore_t mutex_buffer;
 SemaphoreHandle_t filesystem_mutex = nullptr;
+// NOLINTEND(cppcoreguidelines-avoid-non-const-global-variables)
 
 // During boot only main accesses the filesystem. Once scheduled, each public
 // LittleFS call holds a priority-inheriting mutex, including USB reads.
-int lock_filesystem(const lfs_config *) {
+int lock_filesystem(const lfs_config *config [[maybe_unused]]) {
   if (__get_IPSR() != 0) {
     return LFS_ERR_IO;
   }
@@ -34,7 +36,7 @@ int lock_filesystem(const lfs_config *) {
   return filesystem_mutex != nullptr && xSemaphoreTake(filesystem_mutex, portMAX_DELAY) == pdTRUE ? 0 : LFS_ERR_IO;
 }
 
-int unlock_filesystem(const lfs_config *) {
+int unlock_filesystem(const lfs_config *config [[maybe_unused]]) {
   return !rtos_started || xSemaphoreGive(filesystem_mutex) == pdTRUE ? 0 : LFS_ERR_IO;
 }
 }  // namespace

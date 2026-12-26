@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Copyright (C) 2026 Control and Telemetry Systems GmbH
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Host regression test. No board, PlatformIO, or cross compiler needed.
 set -eu

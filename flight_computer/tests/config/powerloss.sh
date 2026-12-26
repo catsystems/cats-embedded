@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Copyright (C) 2026 Control and Telemetry Systems GmbH
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Use the vendored LittleFS and an in-memory flash device. No physical storage is mounted.
 set -eu

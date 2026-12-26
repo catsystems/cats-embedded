@@ -29,6 +29,7 @@ bool ValidPhrase(const char (&phrase)[kMaxConnPhraseChars + 1]) noexcept {
 }
 
 uint32_t PhraseCrc(const char* phrase) noexcept {
+  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast) CRC operates on the original bytes.
   return crc32(reinterpret_cast<const uint8_t*>(phrase), std::strlen(phrase));
 }
 

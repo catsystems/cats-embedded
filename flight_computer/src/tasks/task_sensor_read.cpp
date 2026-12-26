@@ -26,7 +26,7 @@ SensorRead::Frame SensorRead::GetFrame() const noexcept {
 [[noreturn]] void SensorRead::Run() noexcept {
   static_assert(NUM_IMU == 1 && NUM_BARO == 1);
   using Request = sensor::Ms5607::Request;
-  constexpr uint32_t half_period = sysGetTickFreq() / (2U * CONTROL_SAMPLING_FREQ);
+  constexpr uint32_t half_period = sysGetTickFreq() / CONTROL_SAMPLING_FREQ / 2U;
   Frame frame{};
   while (true) {
     // Require one complete temperature/pressure pair. Never catch up by

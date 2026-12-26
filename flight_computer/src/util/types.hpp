@@ -154,7 +154,7 @@ struct config_action_t {
   int16_t arg;
 };
 
-enum adaptive_power_e { OFF, ON };
+enum adaptive_power_e : uint8_t { OFF, ON };
 
 constexpr int kMinConnPhraseChars = 4;
 constexpr int kMaxConnPhraseChars = 16;

@@ -80,8 +80,8 @@ bool Parser::Push(uint8_t byte, uint32_t received_ms) noexcept {
   } else {
     const uint8_t count = m_used;
     Reset();
-    return ValidLength(m_frame.op, m_frame.length) &&
-           crc8(reinterpret_cast<const uint8_t*>(&m_frame), count) == byte &&
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast) CRC includes the two header bytes.
+    return ValidLength(m_frame.op, m_frame.length) && crc8(reinterpret_cast<const uint8_t*>(&m_frame), count) == byte &&
            (m_frame.op != CMD_VERSION_INFO || ValidVersion(m_frame));
   }
   return false;

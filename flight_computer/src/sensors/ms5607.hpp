@@ -64,11 +64,8 @@ class Ms5607 {
 
   /** Readout the requested measurement */
   [[nodiscard]] bool Read() {
-    if (m_last_request == Request::kPressure) {
-      return ReadData(static_cast<uint8_t>(Command::kAdcRead), m_pressure, 3U);
-    } else {
-      return ReadData(static_cast<uint8_t>(Command::kAdcRead), m_temperature, 3U);
-    }
+    auto *data = m_last_request == Request::kPressure ? m_pressure : m_temperature;
+    return ReadData(static_cast<uint8_t>(Command::kAdcRead), data, 3U);
   }
 
   /** Get the measurement results

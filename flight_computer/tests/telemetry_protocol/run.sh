@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Copyright (C) 2026 Control and Telemetry Systems GmbH
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Run on the host. The parser, CRC, GNSS state and command handling use production code.
 set -eu

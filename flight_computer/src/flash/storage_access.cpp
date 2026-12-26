@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <atomic>
+
 #include "drivers/w25q.hpp"
 #include "flash/lfs_custom.hpp"
 #include "flash/recorder.hpp"
@@ -11,8 +12,9 @@
 namespace {
 // USB requests can span several filesystem calls. Keep the catalog and
 // handles valid throughout each request, including directory traversal.
+// NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables)
 std::atomic_flag external_access = ATOMIC_FLAG_INIT;
-}
+}  // namespace
 
 extern "C" bool storage_usb_begin() {
   if (external_access.test_and_set()) {

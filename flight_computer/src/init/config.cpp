@@ -4,6 +4,8 @@
 
 #include "config.hpp"
 
+#include <algorithm>
+
 #include "config/cats_config.hpp"
 #include "config/globals.hpp"
 #include "tasks/task_peripherals.hpp"
@@ -73,13 +75,9 @@ bool init_timers() {
 bool load_and_set_config() {
   HAL_Delay(100);
   cc_init();
-  bool initialized = true;
-  for (const auto* speed : recorder_speed_map) {
-    if (speed == nullptr) {
-      initialized = false;
-    }
-  }
-  if (initialized && cc_load() && create_event_map() && init_timers()) {
+  const auto& speeds = recorder_speed_map;
+  if (std::find(speeds.begin(), speeds.end(), nullptr) == speeds.end() && cc_load() && create_event_map() &&
+      init_timers()) {
     log_info("Config initialization complete.");
     return true;
   }

@@ -10,6 +10,7 @@
 #include "util/log.h"
 
 namespace {
+// NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables)
 std::atomic_bool mounted{false};
 
 bool load_counter() {

@@ -2,8 +2,8 @@
 ///
 /// SPDX-License-Identifier: GPL-3.0-or-later
 
-#include "target.hpp"
 #include "FreeRTOS.h"
+#include "target.hpp"
 #include "task.h"
 
 #include "config/globals.hpp"
@@ -72,7 +72,7 @@ SI_data_t Preprocessing::GetSIData() const noexcept { return GetFlightSample().d
 
     /* calibrate gyro once at startup */
     if (!m_gyro_calibrated) {
-      if (fresh && frame.imu_valid && !m_sensor_elimination.faulty_imu[0]) {
+      if (fresh && frame.imu_valid && m_sensor_elimination.faulty_imu[0] == 0) {
         m_gyro_calibrated = compute_gyro_calibration(&m_si_data.gyro, &m_calibration);
       }
     } else {
@@ -116,8 +116,8 @@ SI_data_t Preprocessing::GetSIData() const noexcept { return GetFlightSample().d
 
     m_si_data_old = m_si_data;
     taskENTER_CRITICAL();
-    m_sample = {m_si_data, frame.timestamp, frame.imu_valid && !m_sensor_elimination.faulty_imu[0],
-                frame.baro_valid && !m_sensor_elimination.faulty_baro[0], m_gyro_calibrated};
+    m_sample = {m_si_data, frame.timestamp, frame.imu_valid && m_sensor_elimination.faulty_imu[0] == 0,
+                frame.baro_valid && m_sensor_elimination.faulty_baro[0] == 0, m_gyro_calibrated};
     taskEXIT_CRITICAL();
 
     tick_count += tick_update;

@@ -96,9 +96,8 @@ void print_cfg(uint16_t flight_num) {
       if (cc_validate(*local_config)) {
         print_cats_config("cli", local_config, false);
       } else {
-        log_raw(
-            "Invalid config, cannot print -- version in config file: %lu, current config version: %lu",
-            local_config->config_version, CONFIG_VERSION);
+        log_raw("Invalid config, cannot print -- version in config file: %lu, current config version: %lu",
+                local_config->config_version, CONFIG_VERSION);
       }
 
     } else {

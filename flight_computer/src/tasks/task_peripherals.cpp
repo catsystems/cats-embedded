@@ -3,23 +3,27 @@
 /// SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "tasks/task_peripherals.hpp"
-#include "cmsis_os.h"
 #include <atomic>
+
+#include "FreeRTOS.h"
+#include "cmsis_os.h"
 #include "config/globals.hpp"
 #include "flash/recorder.hpp"
+#include "task.h"
 #include "util/actions.hpp"
 #include "util/error_handler.hpp"
-#include "FreeRTOS.h"
-#include "task.h"
 #include "util/log.h"
 #include "util/types.hpp"
 
 const uint32_t EVENT_QUEUE_SIZE = 16;
 
 namespace {
+// Admission state is shared by the timer, telemetry and flight tasks.
+// NOLINTBEGIN(cppcoreguidelines-avoid-non-const-global-variables)
 uint32_t session_counter{};
 std::atomic<uint32_t> armed_session{0};
 uint32_t delivered{};
+// NOLINTEND(cppcoreguidelines-avoid-non-const-global-variables)
 
 bool current(const peripheral_event_t& request) {
   return request.session == 0 ? flight_mode_active : test_mode_active && request.session == armed_session;
@@ -38,9 +42,9 @@ osStatus_t enqueue(peripheral_event_t request, bool unique, bool timer) {
   osStatus_t result = osOK;
   const bool custom = request.event == EV_CUSTOM_1 || request.event == EV_CUSTOM_2;
   const uint32_t bit = 1U << request.event;
-  if (!current(request) || (timer && flight_mode_active && !(delivered & (1U << EV_READY)))) {
+  if (!current(request) || (timer && flight_mode_active && (delivered & (1U << EV_READY)) == 0)) {
     result = osErrorResource;
-  } else if (!unique || !(delivered & bit)) {
+  } else if (!unique || (delivered & bit) == 0) {
     // Leave one place for each non-repeatable phase even during a custom-event loop.
     if (flight_mode_active && custom && osMessageQueueGetSpace(event_queue) <= EV_TOUCHDOWN + 1U) {
       result = osErrorResource;
@@ -91,9 +95,7 @@ void start_timers(const peripheral_event_t& request) {
 }
 }  // namespace
 
-uint32_t active_test_session() {
-  return armed_session.load();
-}
+uint32_t active_test_session() { return armed_session.load(); }
 
 void set_test_session_armed(bool armed) {
   if (!test_mode_active) {
@@ -129,11 +131,12 @@ osStatus_t trigger_timer_event(cats_event_e event, uint32_t session) {
 
 namespace task {
 
+// NOLINTNEXTLINE(readability-convert-member-functions-to-static) Task entry point.
 [[noreturn]] void Peripherals::Run() noexcept {
   peripheral_event_t request{};
   while (true) {
-    if (osMessageQueueGet(event_queue, &request, nullptr, osWaitForever) != osOK ||
-        request.event >= NUM_EVENTS || event_action_map == nullptr || !current(request)) {
+    if (osMessageQueueGet(event_queue, &request, nullptr, osWaitForever) != osOK || request.event >= NUM_EVENTS ||
+        event_action_map == nullptr || !current(request)) {
       continue;
     }
 

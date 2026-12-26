@@ -4,8 +4,8 @@
 
 #pragma once
 
-#include "task.hpp"
 #include "control/preflight.hpp"
+#include "task.hpp"
 
 #include "task_sensor_read.hpp"
 #include "util/error_handler.hpp"

@@ -12,7 +12,6 @@
 #include "util/log.h"
 
 #include <cstring>
-#include <type_traits>
 
 const cats_config_t DEFAULT_CONFIG = {
     .config_version = CONFIG_VERSION,
@@ -119,15 +118,12 @@ bool valid_action(int16_t id, int16_t arg) {
 
 bool cc_validate(const cats_config_t& config) {
   const auto& radio = config.telemetry_settings;
-  std::underlying_type_t<adaptive_power_e> adaptive{};
-  memcpy(&adaptive, &radio.adaptive_power, sizeof(adaptive));
-
   // Match the settings supported by the CLI. A test-mode config can have an empty radio phrase.
   const auto& control = config.control_settings;
   if (config.config_version != CONFIG_VERSION || control.liftoff_acc_threshold < 30 ||
       control.liftoff_acc_threshold > 80 || control.main_altitude < 10 || config.buzzer_volume > 100 ||
       config.rec_speed_idx >= NUM_REC_SPEEDS || config.battery_type > ALKALINE || radio.power_level < 16 ||
-      radio.power_level > 30 || (adaptive != OFF && adaptive != ON) || !valid_flag(radio.enable_telemetry) ||
+      radio.power_level > 30 || radio.adaptive_power > ON || !valid_flag(radio.enable_telemetry) ||
       !valid_flag(config.enable_testing_mode) || !valid_flag(config.is_set_by_user) ||
       !valid_phrase(radio.link_phrase) || !valid_phrase(radio.test_phrase)) {
     return false;
@@ -145,10 +141,10 @@ bool cc_validate(const cats_config_t& config) {
   for (const auto& row : config.action_array) {
     for (uint16_t i = 0; i < ACTIONS_PER_EVENT; ++i) {
       // Zero terminates a variable-length sequence, including rows edited by older CLI versions.
-      if (row[2 * i] == ACT_NO_OP) {
+      if (row[2UL * i] == ACT_NO_OP) {
         break;
       }
-      if (!valid_action(row[2 * i], row[2 * i + 1])) {
+      if (!valid_action(row[2UL * i], row[2UL * i + 1])) {
         return false;
       }
     }
@@ -191,7 +187,7 @@ bool cc_save() {
   // Commit only a complete replacement. An interrupted save leaves the previous config in place.
   constexpr char pending[] = "config.pending";
   lfs_file_t file{};
-  if (lfs_file_open(&lfs, &file, pending, LFS_O_WRONLY | LFS_O_CREAT | LFS_O_TRUNC) != 0) {
+  if (lfs_file_open(&lfs, &file, pending, static_cast<unsigned>(LFS_O_WRONLY) | LFS_O_CREAT | LFS_O_TRUNC) != 0) {
     return false;
   }
   const bool written =
@@ -207,7 +203,7 @@ uint16_t cc_get_num_actions(cats_event_e event) {
   }
   uint16_t count = 0;
   const auto& row = global_cats_config.action_array[event];
-  while (count < ACTIONS_PER_EVENT && row[2 * count] != ACT_NO_OP) {
+  while (count < ACTIONS_PER_EVENT && row[2UL * count] != ACT_NO_OP) {
     ++count;
   }
   return count;
@@ -218,8 +214,8 @@ bool cc_get_action(cats_event_e event, uint16_t act_idx, config_action_t* action
     return false;
   }
   const auto& row = global_cats_config.action_array[event];
-  const int16_t id = row[2 * act_idx];
-  const int16_t arg = row[2 * act_idx + 1];
+  const int16_t id = row[2UL * act_idx];
+  const int16_t arg = row[2UL * act_idx + 1];
   if (!valid_action(id, arg)) {
     return false;
   }

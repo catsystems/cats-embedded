@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Copyright (C) 2026 Control and Telemetry Systems GmbH
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Compile the production config loader and timer setup with simulated LittleFS and CMSIS calls.
 set -eu

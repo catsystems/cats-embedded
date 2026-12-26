@@ -3,7 +3,9 @@
 /// SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "control/flight_phases.hpp"
+
 #include <cmath>
+
 #include "config/cats_config.hpp"
 #include "tasks/task_peripherals.hpp"
 

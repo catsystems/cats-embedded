@@ -18,10 +18,10 @@
 #include "drivers/w25q.hpp"
 #include "flash/lfs_custom.hpp"
 #include "flash/reader.hpp"
-#include "main.hpp"
 #include "init/system.hpp"
-#include "usb/msc/emfat_file.h"
+#include "main.hpp"
 #include "tasks/task_state_est.hpp"
+#include "usb/msc/emfat_file.h"
 #include "util/actions.hpp"
 #include "util/battery.hpp"
 #include "util/enum_str_maps.hpp"
@@ -282,9 +282,9 @@ static void cli_cmd_set(const char *cmd_name, char *args) {
           break;
         }
         char *cursor = eqptr;
-        for (uint32_t i = 0; i < 2 * ACTIONS_PER_EVENT; ++i) {
+        for (uint32_t i = 0; i < 2UL * ACTIONS_PER_EVENT; ++i) {
           char *end = nullptr;
-          const long number = strtol(cursor, &end, 10);
+          const auto number = strtol(cursor, &end, 10);
           if (end == cursor || number < INT16_MIN || number > INT16_MAX) {
             break;
           }
@@ -544,8 +544,7 @@ static void cli_cmd_rec_info(const char *cmd_name [[maybe_unused]], char *args [
   const lfs_size_t block_size_kb = get_lfs_cfg()->block_size / 1024;
   const lfs_size_t curr_sz_kb = curr_sz_blocks * block_size_kb;
   const lfs_size_t total_sz_kb = block_size_kb * get_lfs_cfg()->block_count;
-  const double percentage_used =
-      100.0 * static_cast<double>(curr_sz_kb) / static_cast<double>(total_sz_kb);
+  const double percentage_used = 100.0 * static_cast<double>(curr_sz_kb) / static_cast<double>(total_sz_kb);
   cli_print_linef("Space:\n  Total: %lu KB\n   Used: %lu KB (%.2f%%)\n   Free: %lu KB (%.2f%%)", total_sz_kb,
                   curr_sz_kb, percentage_used, total_sz_kb - curr_sz_kb, 100 - percentage_used);
 
@@ -697,9 +696,13 @@ static void format_storage(bool erase) {
   cli_print_line("Storage formatted. Save a valid configuration and reboot before flight.");
 }
 
-static void cli_cmd_lfs_format(const char *, char *) { format_storage(false); }
+static void cli_cmd_lfs_format(const char *cmd_name [[maybe_unused]], char *args [[maybe_unused]]) {
+  format_storage(false);
+}
 
-static void cli_cmd_erase_flash(const char *, char *) { format_storage(true); }
+static void cli_cmd_erase_flash(const char *cmd_name [[maybe_unused]], char *args [[maybe_unused]]) {
+  format_storage(true);
+}
 
 static void cli_cmd_flash_write(const char *cmd_name [[maybe_unused]], char *args [[maybe_unused]]) {
   cli_print_line("\nSetting recorder state to REC_WRITE_TO_FLASH");
@@ -715,11 +718,57 @@ static void cli_cmd_flash_stop(const char *cmd_name [[maybe_unused]], char *args
   }
 }
 
-// NOLINTNEXTLINE(readability-function-cognitive-complexity)
+static bool erase_sectors(uint32_t first, uint32_t limit) {
+  for (uint32_t sector = first; sector < limit; ++sector) {
+    if ((sector - first) % 100 == 0) {
+      cli_print_linef("Erasing sector %lu", sector);
+    }
+    const auto result = w25q_sector_erase(sector);
+    if (result != W25Q_OK) {
+      cli_print_linef("Sector erase failed at sector %lu, status %d", sector, result);
+      return false;
+    }
+  }
+  return true;
+}
+
+static bool test_flash_range(uint32_t first_sector, uint32_t sector_limit) {
+  uint8_t expected[W25Q_PAGE_SIZE_BYTES]{};
+  uint8_t actual[W25Q_PAGE_SIZE_BYTES]{};
+  fill_buf(expected, sizeof(expected));
+  const auto first = w25q_sector_to_page(first_sector);
+  const auto limit = w25q_sector_to_page(sector_limit);
+  if (!erase_sectors(first_sector, sector_limit)) {
+    return false;
+  }
+  for (uint32_t page = first; page < limit; ++page) {
+    if ((page - first) % 100 == 0) {
+      cli_print_linef("Writing page %lu", page);
+    }
+    const auto result = w25qxx_write_page(expected, page, 0, sizeof(expected));
+    if (result != W25Q_OK) {
+      cli_print_linef("Write failed at page %lu, status %d", page, result);
+      return false;
+    }
+  }
+  for (uint32_t page = first; page < limit; ++page) {
+    if ((page - first) % 100 == 0) {
+      cli_print_linef("Reading page %lu", page);
+    }
+    const auto result = w25qxx_read_page(actual, page, 0, sizeof(actual));
+    if (result != W25Q_OK || memcmp(expected, actual, sizeof(expected)) != 0) {
+      cli_print_linef("Verification failed at page %lu, status %d", page, result);
+      return false;
+    }
+  }
+  return erase_sectors(first_sector, sector_limit);
+}
+
 static void cli_cmd_flash_test(const char *cmd_name [[maybe_unused]], char *args) {
+  const bool full = strcmp(args, "full") == 0;
   char *end = nullptr;
-  const uint32_t id = strtoul(args, &end, 10);
-  if (strcmp(args, "full") != 0 && (end == args || *end != '\0' || id >= w25q.sector_count)) {
+  const uint32_t sector = strtoul(args, &end, 10);
+  if (!full && (end == args || *end != '\0' || sector >= w25q.sector_count)) {
     cli_print_line("Expected full or a valid sector number.");
     return;
   }
@@ -727,123 +776,10 @@ static void cli_cmd_flash_test(const char *cmd_name [[maybe_unused]], char *args
     cli_print_line("Cannot acquire flash for maintenance.");
     return;
   }
-  struct Release {
-    ~Release() { end_maintenance(); }
-  } release;
-  uint8_t write_buf[256] = {};
-  uint8_t read_buf[256] = {};
-  fill_buf(write_buf, 256);
-  // w25q_chip_erase();
-  if (strcmp(args, "full") == 0) {
-    cli_print_line("\nStep 1: Erasing the chip sector by sector...");
-    for (uint32_t i = 0; i < w25q.sector_count; ++i) {
-      if (i % 100 == 0) {
-        cli_print_linef("%lu / %lu sectors erased...", i, w25q.sector_count);
-      }
-      const w25q_status_e sector_erase_status = w25q_sector_erase(i);
-      if (sector_erase_status != W25Q_OK) {
-        cli_print_linef("Sector erase error encountered at sector %lu; status %d", i, sector_erase_status);
-        return;
-      }
-    }
-
-    cli_print_line("Step 2: Sequential write test");
-    for (uint32_t i = 0; i < w25q.page_count; ++i) {
-      if (i % 100 == 0) {
-        cli_print_linef("%lu / %lu pages written...", i, w25q.page_count);
-      }
-      const w25q_status_e write_status = w25qxx_write_page(write_buf, i, 0, 256);
-      if (write_status != W25Q_OK) {
-        cli_print_linef("Write error encountered at page %lu; status %d", i, write_status);
-        return;
-      }
-    }
-
-    cli_print_line("Step 3: Sequential read test");
-    for (uint32_t i = 0; i < w25q.page_count; ++i) {
-      memset(read_buf, 0, 256);
-      if (i % 100 == 0) {
-        cli_print_linef("%lu / %lu pages read...", i, w25q.page_count);
-      }
-      const w25q_status_e read_status = w25qxx_read_page(read_buf, i, 0, 256);
-      if (read_status != W25Q_OK) {
-        cli_print_linef("Read error encountered at page %lu; status %d", i, read_status);
-        return;
-      }
-      if (memcmp(write_buf, read_buf, 256) != 0) {
-        cli_print_linef("Buffer mismatch at page %lu", i);
-        return;
-      }
-    }
-
-    cli_print_line("\nStep 4: Erasing the chip sector by sector...");
-    for (uint32_t i = 0; i < w25q.sector_count; ++i) {
-      if (i % 100 == 0) {
-        cli_print_linef("%lu / %lu sectors erased...", i, w25q.sector_count);
-      }
-      const w25q_status_e sector_erase_status = w25q_sector_erase(i);
-      if (sector_erase_status != W25Q_OK) {
-        cli_print_linef("Sector erase error encountered at sector %lu; status %d", i, sector_erase_status);
-        return;
-      }
-    }
-  } else {
-    char *endptr = nullptr;
-    const uint32_t sector_idx = strtoul(args, &endptr, 10);
-    if (args != endptr) {
-      if (sector_idx >= w25q.sector_count) {
-        cli_print_linef("Sector %lu not found!", sector_idx);
-        return;
-      }
-
-      cli_print_linef("\nStep 1: Erasing sector %lu", sector_idx);
-      w25q_status_e sector_erase_status = w25q_sector_erase(sector_idx);
-      if (sector_erase_status != W25Q_OK) {
-        cli_print_linef("Sector erase error encountered at sector %lu; status %d", sector_idx, sector_erase_status);
-        return;
-      }
-
-      const uint32_t start_page_idx = w25q_sector_to_page(sector_idx);
-      const uint32_t pages_per_sector = w25q.sector_size / w25q.page_size;
-      const uint32_t end_page_idx = start_page_idx + pages_per_sector - 1;
-      cli_print_linef("Step 2: Sequential write test (start_page: %lu, end_page: %lu)", start_page_idx, end_page_idx);
-      for (uint32_t i = start_page_idx; i <= end_page_idx; ++i) {
-        if (i % 4 == 0) {
-          cli_print_linef("%lu / %lu pages written...", i - start_page_idx, pages_per_sector);
-        }
-        const w25q_status_e write_status = w25qxx_write_page(write_buf, i, 0, 256);
-        if (write_status != W25Q_OK) {
-          cli_print_linef("Write error encountered at page %lu; status %d", i, write_status);
-          return;
-        }
-      }
-
-      cli_print_linef("Step 3: Sequential read test (start_page: %lu, end_page: %lu)", start_page_idx, end_page_idx);
-      for (uint32_t i = start_page_idx; i <= end_page_idx; ++i) {
-        memset(read_buf, 0, 256);
-        if (i % 4 == 0) {
-          cli_print_linef("%lu / %lu pages read...", i - start_page_idx, pages_per_sector);
-        }
-        const w25q_status_e read_status = w25qxx_read_page(read_buf, i, 0, 256);
-        if (read_status != W25Q_OK) {
-          cli_print_linef("Read error encountered at page %lu; status %d", i, read_status);
-          return;
-        }
-        if (memcmp(write_buf, read_buf, 256) != 0) {
-          cli_print_linef("Buffer mismatch at page %lu", i);
-          return;
-        }
-      }
-
-      cli_print_linef("\nStep 4: Erasing sector %lu...", sector_idx);
-      sector_erase_status = w25q_sector_erase(sector_idx);
-      if (sector_erase_status != W25Q_OK) {
-        cli_print_linef("Sector erase error encountered at sector %lu; status %d", sector_idx, sector_erase_status);
-        return;
-      }
-    }
-  }
-  cli_print_line("Test complete. Storage remains offline until reinitialized.");
+  const bool passed = full ? test_flash_range(0, w25q.sector_count) : test_flash_range(sector, sector + 1);
+  end_maintenance();
+  cli_print_line(passed ? "Test complete. Storage remains offline until reinitialized."
+                        : "Test failed. Storage remains offline until reinitialized.");
 }
 
 #ifdef CATS_DEV
