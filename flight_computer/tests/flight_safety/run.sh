@@ -9,4 +9,7 @@ trap 'rm -f -- "$binary"' EXIT
   -I../../lib/FreeRTOS/Source/CMSIS_RTOS_V2 test.cpp ../../src/control/flight_phases.cpp \
   ../../src/tasks/task_peripherals.cpp -o "$binary"
 "$binary"
-echo "Preflight, event admission, retry and test-session checks passed."
+for coast_ms in 1490 1500 1510; do
+  "$binary" "$coast_ms"
+done
+echo "Preflight, apogee, event admission, retry and test-session checks passed."
