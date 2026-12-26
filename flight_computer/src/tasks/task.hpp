@@ -57,6 +57,9 @@ class Task {
 
   /* Update FSM enum */
   bool GetNewFsmEnum() {
+    if (fsm_flag_id == nullptr) {
+      return false;
+    }
     auto new_enum = static_cast<flight_fsm_e>(osEventFlagsWait(fsm_flag_id, 0xFF, osFlagsNoClear, 0));
 
     /* If this happens, there is an error on the Event Flag.*/

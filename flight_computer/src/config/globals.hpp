@@ -37,7 +37,11 @@ extern volatile bool global_usb_detection;
 extern volatile bool usb_device_initialized;
 extern volatile bool usb_communication_complete;
 extern volatile bool simulation_started;
-extern volatile bool imu_initialized[NUM_IMU];
+// Set once before scheduler startup. Editing configuration via USB cannot change the boot mode.
+extern bool flight_mode_active;
+extern bool test_mode_active;
+extern bool imu_initialized[NUM_IMU];
+extern bool baro_initialized[NUM_BARO];
 
 /* recorder status is controlled by output functions, do not set manually! */
 extern volatile recorder_status_e global_recorder_status;
@@ -48,15 +52,15 @@ extern event_action_map_elem_t* event_action_map;
 // __PLATFORMIO_BUILD_DEBUG__ adds '-dbg', CATS_DEV adds '-dev'
 #ifdef __PLATFORMIO_BUILD_DEBUG__
     #ifdef CATS_DEV
-        inline constexpr const char* code_version = FIRMWARE_VERSION "-dbg-dev";
+        inline constexpr char code_version[] = FIRMWARE_VERSION "-dbg-dev";
     #else
-        inline constexpr const char* code_version = FIRMWARE_VERSION "-dbg";
+        inline constexpr char code_version[] = FIRMWARE_VERSION "-dbg";
     #endif
 #else
     #ifdef CATS_DEV
-        inline constexpr const char* code_version = FIRMWARE_VERSION "-dev";
+        inline constexpr char code_version[] = FIRMWARE_VERSION "-dev";
     #else
-        inline constexpr const char* code_version = FIRMWARE_VERSION;
+        inline constexpr char code_version[] = FIRMWARE_VERSION;
     #endif
 #endif
 // clang-format on

@@ -565,7 +565,7 @@ void fill_dir_sector(emfat_t *emfat, uint8_t *data, emfat_entry_t *entry, uint32
   }
 }
 
-void read_data_sector(emfat_t *emfat, uint8_t *data, uint32_t rel_sect) {
+static bool read_data_sector(emfat_t *emfat, uint8_t *data, uint32_t rel_sect) {
   emfat_entry_t *le;
   uint32_t cluster;
   cluster = rel_sect / 8 + 2;
@@ -575,16 +575,14 @@ void read_data_sector(emfat_t *emfat, uint8_t *data, uint32_t rel_sect) {
   if (!IS_CLUST_OF(cluster, le)) {
     le = find_entry(emfat, cluster, le);
     if (le == NULL) {
-      int i;
-      for (i = 0; i < SECT / 4; i++) ((uint32_t *)data)[i] = 0xEFBEADDE;
-      return;
+      return false;
     }
     emfat->priv.last_entry = le;
   }
 
   if (le->dir) {
     fill_dir_sector(emfat, data, le, rel_sect);
-    return;
+    return true;
   }
 
   if (le->readcb == NULL) {
@@ -592,16 +590,18 @@ void read_data_sector(emfat_t *emfat, uint8_t *data, uint32_t rel_sect) {
   } else {
     uint32_t offset = cluster - le->priv.first_clust;
     offset = offset * CLUST + rel_sect * SECT;
-    le->readcb(data, SECT, offset + le->offset, le);
+    return le->readcb(data, SECT, offset + le->offset, le);
   }
-
-  return;
+  return true;
 }
 
-void emfat_read(emfat_t *emfat, uint8_t *data, uint32_t sector, int num_sectors) {
+bool emfat_read(emfat_t *emfat, uint8_t *data, uint32_t sector, int num_sectors) {
+  if (sector >= emfat->disk_sectors || num_sectors < 0 || (uint32_t)num_sectors > emfat->disk_sectors - sector) {
+    return false;
+  }
   while (num_sectors > 0) {
     if (sector >= emfat->priv.root_lba) {
-      read_data_sector(emfat, data, sector - emfat->priv.root_lba);
+      if (!read_data_sector(emfat, data, sector - emfat->priv.root_lba)) return false;
     } else if (sector == 0) {
       read_mbr_sector(emfat, data);
     } else if (sector == emfat->priv.fsinfo_lba) {
@@ -619,6 +619,7 @@ void emfat_read(emfat_t *emfat, uint8_t *data, uint32_t sector, int num_sectors)
     num_sectors--;
     sector++;
   }
+  return true;
 }
 
 void write_data_sector(emfat_t *emfat, const uint8_t *data, uint32_t rel_sect) {

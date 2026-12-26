@@ -2,7 +2,9 @@
 ///
 /// SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "FreeRTOS.h"
 #include "target.hpp"
+#include "task.h"
 
 #include "config/globals.hpp"
 #include "control/calibration.hpp"
@@ -17,7 +19,14 @@ namespace task {
 
 state_estimation_input_t Preprocessing::GetEstimationInput() const noexcept { return m_state_est_input; }
 
-SI_data_t Preprocessing::GetSIData() const noexcept { return m_si_data; }
+FlightSample Preprocessing::GetFlightSample() const noexcept {
+  taskENTER_CRITICAL();
+  const auto sample = m_sample;
+  taskEXIT_CRITICAL();
+  return sample;
+}
+
+SI_data_t Preprocessing::GetSIData() const noexcept { return GetFlightSample().data; }
 
 /**
  * @brief Function implementing the task_preprocessing thread.
@@ -33,11 +42,23 @@ SI_data_t Preprocessing::GetSIData() const noexcept { return m_si_data; }
     bool fsm_updated = GetNewFsmEnum();
 
     /* get new sensor data */
-    m_baro_data[0] = m_task_sensor_read.GetBaro(0);
-    m_imu_data[0] = m_task_sensor_read.GetImu(0);
+    const auto frame = m_task_sensor_read.GetFrame();
+    m_baro_data[0] = frame.baro;
+    m_imu_data[0] = frame.imu;
 
     /* Do the sensor elimination */
-    CheckSensors();
+    const bool fresh = frame.timestamp != m_sample.timestamp;
+    if (fresh) {
+      CheckSensors();
+    }
+    if (!frame.imu_valid) {
+      m_sensor_elimination.faulty_imu[0] = 1;
+      add_error(CATS_ERR_IMU_0);
+    }
+    if (!frame.baro_valid) {
+      m_sensor_elimination.faulty_baro[0] = 1;
+      add_error(CATS_ERR_BARO_0);
+    }
 
     /* average and construct SI Data */
     AvgToSi();
@@ -51,7 +72,9 @@ SI_data_t Preprocessing::GetSIData() const noexcept { return m_si_data; }
 
     /* calibrate gyro once at startup */
     if (!m_gyro_calibrated) {
-      m_gyro_calibrated = compute_gyro_calibration(&m_si_data.gyro, &m_calibration);
+      if (fresh && frame.imu_valid && m_sensor_elimination.faulty_imu[0] == 0) {
+        m_gyro_calibrated = compute_gyro_calibration(&m_si_data.gyro, &m_calibration);
+      }
     } else {
       calibrate_gyro(&m_calibration, &m_si_data.gyro);
       global_flight_stats.calibration_data.gyro_calib = m_calibration.gyro_calib;
@@ -91,7 +114,11 @@ SI_data_t Preprocessing::GetSIData() const noexcept { return m_si_data; }
     MedianFilter();
 #endif
 
-    memcpy(&m_si_data_old, &m_si_data, sizeof(m_si_data));
+    m_si_data_old = m_si_data;
+    taskENTER_CRITICAL();
+    m_sample = {m_si_data, frame.timestamp, frame.imu_valid && m_sensor_elimination.faulty_imu[0] == 0,
+                frame.baro_valid && m_sensor_elimination.faulty_baro[0] == 0, m_gyro_calibrated};
+    taskEXIT_CRITICAL();
 
     tick_count += tick_update;
     osDelayUntil(tick_count);
@@ -254,7 +281,9 @@ cats_error_e Preprocessing::CheckSensorFreezing(uint8_t index, const sens_info_t
   switch (sens_info->sens_type) {
     case SensorType::kBaro:
       if (m_baro_data[index].pressure == m_sensor_elimination.last_value_baro[index]) {
-        m_sensor_elimination.freeze_counter_baro[index]++;
+        if (m_sensor_elimination.freeze_counter_baro[index] <= MAX_NUM_SAME_VALUE) {
+          m_sensor_elimination.freeze_counter_baro[index]++;
+        }
         if (m_sensor_elimination.freeze_counter_baro[index] > MAX_NUM_SAME_VALUE) {
           m_sensor_elimination.faulty_baro[index] = 1;
           status = static_cast<cats_error_e>(CATS_ERR_BARO_0 << index);
@@ -265,14 +294,19 @@ cats_error_e Preprocessing::CheckSensorFreezing(uint8_t index, const sens_info_t
       }
       break;
     case SensorType::kAcc:
-      if (m_imu_data[index].acc.x == m_sensor_elimination.last_value_imu[index]) {
-        m_sensor_elimination.freeze_counter_imu[index]++;
+      // An unchanged single axis is common on an off-axis launch or at sensor saturation.
+      if (m_imu_data[index].acc.x == m_sensor_elimination.last_value_imu[index].x &&
+          m_imu_data[index].acc.y == m_sensor_elimination.last_value_imu[index].y &&
+          m_imu_data[index].acc.z == m_sensor_elimination.last_value_imu[index].z) {
+        if (m_sensor_elimination.freeze_counter_imu[index] <= MAX_NUM_SAME_VALUE) {
+          m_sensor_elimination.freeze_counter_imu[index]++;
+        }
         if (m_sensor_elimination.freeze_counter_imu[index] > MAX_NUM_SAME_VALUE) {
           m_sensor_elimination.faulty_imu[index] = 1;
           status = static_cast<cats_error_e>(CATS_ERR_IMU_0 << index);
         }
       } else {
-        m_sensor_elimination.last_value_imu[index] = m_imu_data[index].acc.x;
+        m_sensor_elimination.last_value_imu[index] = m_imu_data[index].acc;
         m_sensor_elimination.freeze_counter_imu[index] = 0;
       }
       break;

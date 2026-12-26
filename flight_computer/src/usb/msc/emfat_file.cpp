@@ -8,7 +8,7 @@
 
 #include "emfat_file.h"
 
-#include <cctype>
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -17,51 +17,29 @@
 #include "lfs.h"
 
 #include "flash/lfs_custom.hpp"
-#include "util/log.h"
 
 #define CMA_TIME EMFAT_ENCODE_CMA_TIME(1U, 1U, 2023U, 13U, 0U, 0U)
 #define CMA \
   { CMA_TIME, CMA_TIME, CMA_TIME }
 
-static void lfs_read_file(uint8_t *dest, int size, uint32_t offset, emfat_entry_t *entry) {
-  char filename[32] = {};
-  static lfs_file_t curr_file;
-  static int32_t number = -1;
-  static bool file_open = false;
-
-  if (number != entry->number) {
-    number = entry->number;
-    if (file_open) {
-      file_open = false;
-      lfs_file_close(&lfs, &curr_file);
-    }
-
-    // Assume the files starting with 'f' are flight logs; all others are considered to be stats files.
-    const bool flight_log = entry->name != nullptr && entry->name[0] == 'f';
-    snprintf(filename, 32, flight_log ? "/flights/flight_%05hu" : "/stats/stats_%05hu.txt", entry->lfs_flight_idx);
-    const int err = lfs_file_open(&lfs, &curr_file, filename, LFS_O_RDONLY);
-    if (err < 0) {
-      return;
-    }
-    file_open = true;
+static bool lfs_read_file(uint8_t *dest, int size, uint32_t offset, emfat_entry_t *entry) {
+  if (offset >= entry->curr_size) {
+    return true;  // Unused sectors are already zero-filled by the MSC callback.
   }
-  lfs_file_seek(&lfs, &curr_file, static_cast<int32_t>(offset), LFS_SEEK_SET);
-  lfs_file_read(&lfs, &curr_file, dest, size);
-}
-
-static void memory_read_proc(uint8_t *dest, int size, uint32_t offset, emfat_entry_t *entry) {
-  int32_t len = 0;
-  if (offset > entry->curr_size) {
-    return;
+  char filename[32]{};
+  const bool flight = entry->name[0] == 'f';
+  snprintf(filename, sizeof(filename), flight ? "/flights/flight_%05lu" : "/stats/stats_%05lu.txt",
+           static_cast<unsigned long>(entry->lfs_flight_idx));
+  lfs_file_t file{};
+  if (lfs_file_open(&lfs, &file, filename, LFS_O_RDONLY) != 0) {
+    return false;
   }
-
-  if (offset + size > entry->curr_size) {
-    len = static_cast<int32_t>(entry->curr_size - offset);
-  } else {
-    len = size;
-  }
-  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
-  memcpy(dest, &(reinterpret_cast<char *>(entry->user_data))[offset], len);
+  const auto length = static_cast<lfs_ssize_t>(std::min<uint32_t>(size, entry->curr_size - offset));
+  const bool ok =
+      lfs_file_size(&lfs, &file) == static_cast<lfs_soff_t>(entry->curr_size) &&
+      lfs_file_seek(&lfs, &file, static_cast<lfs_soff_t>(offset), LFS_SEEK_SET) == static_cast<lfs_soff_t>(offset) &&
+      lfs_file_read(&lfs, &file, dest, length) == length;
+  return lfs_file_close(&lfs, &file) == 0 && ok;
 }
 
 static const char readme_file[] =
@@ -72,11 +50,18 @@ static const char readme_file[] =
     "The number of logs exposed via Mass Storage Controller is limited to 50 flight log files and 50 stats files.\r\n";
 #define README_SIZE_BYTES (sizeof(readme_file) - 1)
 
+static bool readme_read_proc(uint8_t *dest, int size, uint32_t offset, emfat_entry_t *entry) {
+  if (offset < entry->curr_size) {
+    const auto length = std::min<uint32_t>(size, entry->curr_size - offset);
+    memcpy(dest, readme_file + offset, length);
+  }
+  return true;
+}
+
 constexpr uint8_t PREDEFINED_ENTRY_COUNT = 2;
 constexpr uint8_t README_FILE_IDX = 1;
 
 // We are limited to 50 flight logs & 50 stats files due to RAM memory limits
-// TODO: It seems the number has to be 1 more than the actual limit, this should be investigated
 constexpr uint32_t kMaxNumVisibleLogs = 100;
 static_assert(kMaxNumVisibleLogs > 0 && kMaxNumVisibleLogs % 2 == 0,
               "Maximum number of visible logs has to be divisible by 2!");
@@ -86,40 +71,40 @@ static_assert(kMaxNumVisibleLogs > 0 && kMaxNumVisibleLogs % 2 == 0,
 // NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables)
 static char logNames[EMFAT_MAX_ENTRY][8 + 1 + 3 + 1] = {"", "readme.txt"};
 
-static const emfat_entry_t entriesPredefined[] = {
-    {
-        logNames[0],  // name
-        true,         // dir
-        ATTR_DIR,     // attr
-        0,            // level
-        0,            // offset
-        0,            // number
-        0,            // curr_size
-        0,            // max_size
-        0,            // user_data
-        CMA,          // cma_time[3]
-        nullptr,      // readcb
-        nullptr       // writecb
-    },
-    {
-        logNames[1],        // name
-        false,              // dir
-        ATTR_READ,          // attr
-        1,                  // level
-        0,                  // offset
-        0,                  // number
-        README_SIZE_BYTES,  // curr_size
-        README_SIZE_BYTES,  // max_size
-        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast,google-runtime-int)
-        reinterpret_cast<long>(readme_file),  // user_data
-        CMA,                                  // cma_time[3]
-        memory_read_proc,                     // readcb
-        nullptr                               // writecb
-    }};
+static const emfat_entry_t entriesPredefined[] = {{
+                                                      logNames[0],  // name
+                                                      true,         // dir
+                                                      ATTR_DIR,     // attr
+                                                      0,            // level
+                                                      0,            // offset
+                                                      0,            // number
+                                                      0,            // curr_size
+                                                      0,            // max_size
+                                                      0,            // user_data
+                                                      CMA,          // cma_time[3]
+                                                      nullptr,      // readcb
+                                                      nullptr       // writecb
+                                                  },
+                                                  {
+                                                      logNames[1],        // name
+                                                      false,              // dir
+                                                      ATTR_READ,          // attr
+                                                      1,                  // level
+                                                      0,                  // offset
+                                                      0,                  // number
+                                                      README_SIZE_BYTES,  // curr_size
+                                                      README_SIZE_BYTES,  // max_size
+                                                      0,                  // user_data
+                                                      CMA,                // cma_time[3]
+                                                      readme_read_proc,   // readcb
+                                                      nullptr             // writecb
+                                                  }};
 
 // NOLINTBEGIN(cppcoreguidelines-avoid-non-const-global-variables)
-static emfat_entry_t entries[EMFAT_MAX_ENTRY]{};
-emfat_t emfat;
+// emfat_init scans through the last entry until a null name.
+static emfat_entry_t entries[EMFAT_MAX_ENTRY + 1]{};
+static emfat_t emfat{};
+static uint32_t indexed_counter = 0;
 // NOLINTEND(cppcoreguidelines-avoid-non-const-global-variables)
 
 constexpr uint32_t cmaTime = CMA_TIME;
@@ -134,100 +119,100 @@ static void emfat_set_entry_cma(emfat_entry_t *entry) {
 
 enum log_type_e { FLIGHT_LOG, STATS_LOG };
 
-static void emfat_add_log(emfat_entry_t *entry, uint32_t size, const char *name, log_type_e log_type) {
-  const uint64_t entry_idx = entry - entries;
-
-  uint16_t lfs_flight_idx = 0;
-  const int idx_start = log_type == FLIGHT_LOG ? 7 : 6;
-
-  // flight_000xx, stats_000xx.txt
-  if (sscanf(&name[idx_start], "%hu", &lfs_flight_idx) > 0) {
-    log_error("Reading lfs_flight_idx failed: %hu", lfs_flight_idx);
+static bool emfat_add_log(uint32_t index, const lfs_info &info, log_type_e type) {
+  if (index >= EMFAT_MAX_ENTRY || info.type != LFS_TYPE_REG) {
+    return false;
   }
-
-  snprintf(logNames[entry_idx], 12, "%s%03d.%s", log_type == FLIGHT_LOG ? "fl" : "st",
-           static_cast<uint8_t>(lfs_flight_idx), log_type == FLIGHT_LOG ? "cfl" : "txt");
-  entry->name = logNames[entry_idx];
-  entry->level = 1;
-  entry->number = static_cast<int32_t>(entry_idx);
-  entry->lfs_flight_idx = lfs_flight_idx;
-  entry->curr_size = size;
-  entry->max_size = entry->curr_size;
-  entry->readcb = lfs_read_file;
-  entry->writecb = nullptr;
-  emfat_set_entry_cma(entry);
+  const bool flight = type == FLIGHT_LOG;
+  const char *prefix = flight ? "flight_" : "stats_";
+  const auto n = strlen(prefix);
+  if (strncmp(info.name, prefix, n) != 0) {
+    return false;
+  }
+  // Accept canonical filenames that fit the FAT 8.3 name, without narrowing the flight number.
+  uint32_t number = 0;
+  const char *digits = info.name + n;
+  size_t count = 0;
+  while (count < 6 && digits[count] >= '0' && digits[count] <= '9') {
+    number = number * 10 + static_cast<uint32_t>(digits[count++] - '0');
+  }
+  if (count < 5 || (count == 6 && digits[0] == '0') || strcmp(digits + count, flight ? "" : ".txt") != 0) {
+    return false;
+  }
+  auto &entry = entries[index];
+  snprintf(logNames[index], sizeof(logNames[index]), flight ? "fl%03lu.cfl" : "st%03lu.txt",
+           static_cast<unsigned long>(number));
+  entry.name = logNames[index];
+  entry.level = 1;
+  entry.number = static_cast<int32_t>(index);
+  entry.lfs_flight_idx = number;
+  entry.curr_size = info.size;
+  entry.max_size = info.size;
+  entry.readcb = lfs_read_file;
+  emfat_set_entry_cma(&entry);
+  return true;
 }
 
-/**
- * @brief Add file from path, returns 0 on success.
- */
-static void add_logs_from_path(emfat_entry_t **entry, const char *path, log_type_e log_type, uint32_t max_logs_to_add) {
-  struct lfs_info info {};
-  lfs_dir_t dir;
-  const int err = lfs_dir_open(&lfs, &dir, path);
-  if (err < 0) {
-    return;
+static bool add_logs_from_path(uint32_t &index, const char *path, log_type_e type) {
+  lfs_dir_t dir{};
+  if (lfs_dir_open(&lfs, &dir, path) != 0) {
+    return false;
   }
-
-  // read twice because '.' and '..' are read first
-  lfs_dir_read(&lfs, &dir, &info);
-  lfs_dir_read(&lfs, &dir, &info);
-
-  uint32_t curr_log_idx = 0;
-  while (++curr_log_idx <= max_logs_to_add) {
-    if (lfs_dir_read(&lfs, &dir, &info) <= 0) {
-      break;
+  lfs_info info{};
+  const auto limit = index + kMaxNumVisibleLogs / 2;
+  int result = 0;
+  while (index < limit && (result = lfs_dir_read(&lfs, &dir, &info)) > 0) {
+    if (emfat_add_log(index, info, type)) {
+      ++index;
     }
-    emfat_add_log((*entry), info.size, info.name, log_type);
-    // Move to next entry in the array
-    ++(*entry);
   }
-
-  lfs_dir_close(&lfs, &dir);
+  return lfs_dir_close(&lfs, &dir) == 0 && result >= 0;
 }
 
-static void emfat_find_logs(emfat_entry_t *entry) {
-  constexpr uint32_t max_logs_to_add_per_file_type = kMaxNumVisibleLogs / 2;
+// Caller holds exclusive storage access for invalidation or a USB lease while rebuilding.
+extern "C" void emfat_invalidate_files() { emfat = {}; }
 
-  add_logs_from_path(&entry, "/flights/", FLIGHT_LOG, max_logs_to_add_per_file_type);
-  add_logs_from_path(&entry, "/stats/", STATS_LOG, max_logs_to_add_per_file_type);
-}
-
-enum class InitState { kNotInitialized, kInitFailed, kInitSucceeded };
-
-/**
- * @return true on success, false on failure
- */
-extern "C" bool emfat_init_files() {
-  static bool initialized = false;
-  static InitState init_state = InitState::kNotInitialized;
-
-  if (initialized) {
-    return init_state == InitState::kInitSucceeded;
+static bool build_catalog() {
+  if (emfat.disk_sectors != 0 && indexed_counter == flight_counter) {
+    return true;
   }
-
+  emfat_invalidate_files();
   memset(entries, 0, sizeof(entries));
-
-  // create the predefined entries
   for (size_t i = 0; i < PREDEFINED_ENTRY_COUNT; i++) {
     entries[i] = entriesPredefined[i];
-    // These entries have timestamps corresponding to when the filesystem is mounted
     emfat_set_entry_cma(&entries[i]);
   }
+  uint32_t index = PREDEFINED_ENTRY_COUNT;
+  if (!add_logs_from_path(index, "/flights/", FLIGHT_LOG) || !add_logs_from_path(index, "/stats/", STATS_LOG)) {
+    return false;
+  }
+  const auto used = lfs_fs_size(&lfs);
+  const auto *cfg = get_lfs_cfg();
+  if (used < 0 || static_cast<lfs_size_t>(used) > cfg->block_count) {
+    return false;
+  }
+  const auto free_bytes = (cfg->block_count - used) * cfg->block_size;
+  entries[README_FILE_IDX].max_size = std::max<uint32_t>(README_SIZE_BYTES, free_bytes);
+  indexed_counter = flight_counter;
+  return emfat_init(&emfat, "CATS", entries);
+}
 
-  // Detect and create entries for each individual log
-  emfat_find_logs(&entries[PREDEFINED_ENTRY_COUNT]);
+extern "C" uint32_t emfat_capacity_sectors() {
+  if (!storage_usb_begin()) {
+    return 0;
+  }
+  const auto sectors = build_catalog() ? emfat.disk_sectors : 0;
+  storage_usb_end();
+  return sectors;
+}
 
-  const lfs_ssize_t curr_sz_blocks = lfs_fs_size(&lfs);
-  const lfs_size_t block_size_kb = get_lfs_cfg()->block_size / 1024;
-  const lfs_size_t curr_sz_kb = curr_sz_blocks * block_size_kb;
-  const lfs_size_t total_sz_kb = block_size_kb * get_lfs_cfg()->block_count;
+extern "C" bool emfat_init_files() { return emfat_capacity_sectors() != 0; }
 
-  /* We only care about the LittleFS size, since readme.txt is in memory. */
-  entries[README_FILE_IDX].max_size = (total_sz_kb - curr_sz_kb) * 1024;
-
-  initialized = true;
-  init_state = emfat_init(&emfat, "CATS", entries) ? InitState::kInitSucceeded : InitState::kInitFailed;
-
-  return init_state == InitState::kInitSucceeded;
+extern "C" bool emfat_read_sector(uint32_t lba, uint8_t *data) {
+  if (!storage_usb_begin()) {
+    return false;
+  }
+  const bool ok = indexed_counter == flight_counter && emfat_read(&emfat, data, lba, 1);
+  storage_usb_end();
+  return ok;
 }

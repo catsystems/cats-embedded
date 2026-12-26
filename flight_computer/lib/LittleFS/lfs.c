@@ -104,6 +104,8 @@ static int lfs_bd_read(lfs_t *lfs, const lfs_cache_t *pcache, lfs_cache_t *rcach
     int err = lfs->cfg->read(lfs->cfg, rcache->block, rcache->off, rcache->buffer, rcache->size);
     LFS_ASSERT(err <= 0);
     if (err) {
+      // A failed transfer did not populate this cache line. Force a fresh read on retry.
+      lfs_cache_drop(lfs, rcache);
       return err;
     }
   }

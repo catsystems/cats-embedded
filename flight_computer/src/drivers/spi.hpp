@@ -12,9 +12,13 @@ class Spi {
  public:
   explicit Spi(SPI_HandleTypeDef* spi_handle, uint32_t timeout = 5U) : m_spi_handle(spi_handle), m_timeout(timeout) {}
 
-  void Transfer(uint8_t* data, const size_t length) { HAL_SPI_Transmit(m_spi_handle, data, length, m_timeout); }
+  [[nodiscard]] bool Transfer(uint8_t* data, const size_t length) {
+    return HAL_SPI_Transmit(m_spi_handle, data, length, m_timeout) == HAL_OK;
+  }
 
-  void Receive(uint8_t* data, const size_t length) { HAL_SPI_Receive(m_spi_handle, data, length, m_timeout); }
+  [[nodiscard]] bool Receive(uint8_t* data, const size_t length) {
+    return HAL_SPI_Receive(m_spi_handle, data, length, m_timeout) == HAL_OK;
+  }
 
  private:
   /// Pointer to the SPI handle

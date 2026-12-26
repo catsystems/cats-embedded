@@ -4,4 +4,5 @@
 
 #pragma once
 
-void load_and_set_config();
+// False keeps the device in service mode until a valid configuration is loaded at reboot.
+bool load_and_set_config();

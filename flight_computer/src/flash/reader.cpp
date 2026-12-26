@@ -24,8 +24,8 @@ namespace {
  * The file is read READ_BUF_SZ bytes at a time.
  */
 void print_stats(uint16_t flight_num) {
-  if (global_recorder_status == REC_WRITE_TO_FLASH) {
-    log_raw("The recorder is currently active, stop it first!");
+  if (!storage_ready() || recorder_busy()) {
+    log_raw("Storage unavailable or recorder busy.");
     return;
   }
 
@@ -41,11 +41,19 @@ void print_stats(uint16_t flight_num) {
     if (file_size > 0) {
       auto *read_buf = static_cast<uint8_t *>(pvPortMalloc(READ_BUF_SZ * sizeof(uint8_t)));
 
+      if (read_buf == nullptr) {
+        log_raw("Cannot allocate stats read buffer.");
+        lfs_file_close(&lfs, &curr_file);
+        return;
+      }
       for (lfs_size_t i = 0; i < static_cast<lfs_size_t>(file_size); i += READ_BUF_SZ) {
         memset(read_buf, 0, READ_BUF_SZ);
         const lfs_size_t bytes_read = lfs_min(READ_BUF_SZ, file_size - i);
 
-        lfs_file_read(&lfs, &curr_file, read_buf, bytes_read);
+        if (lfs_file_read(&lfs, &curr_file, read_buf, bytes_read) != static_cast<lfs_ssize_t>(bytes_read)) {
+          log_raw("Incomplete stats file.");
+          break;
+        }
         // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
         log_rawr("%.*s", static_cast<int>(bytes_read), reinterpret_cast<const char *>(read_buf));
       }
@@ -63,8 +71,8 @@ void print_stats(uint16_t flight_num) {
  * The config is stored in binary format and is printed by calling print_cats_config CLI function.
  */
 void print_cfg(uint16_t flight_num) {
-  if (global_recorder_status == REC_WRITE_TO_FLASH) {
-    log_raw("The recorder is currently active, stop it first!");
+  if (!storage_ready() || recorder_busy()) {
+    log_raw("Storage unavailable or recorder busy.");
     return;
   }
 
@@ -83,13 +91,13 @@ void print_cfg(uint16_t flight_num) {
       lfs_file_close(&lfs, &curr_file);
       return;
     }
-    if (lfs_file_read(&lfs, &curr_file, local_config, sizeof(flight_stats_t)) > 0) {
-      if (local_config->config_version == CONFIG_VERSION) {
+    if (lfs_file_size(&lfs, &curr_file) == sizeof(*local_config) &&
+        lfs_file_read(&lfs, &curr_file, local_config, sizeof(*local_config)) == sizeof(*local_config)) {
+      if (cc_validate(*local_config)) {
         print_cats_config("cli", local_config, false);
       } else {
-        log_raw(
-            "Config versions do not match, cannot print -- version in config file: %lu, current config version: %lu",
-            local_config->config_version, CONFIG_VERSION);
+        log_raw("Invalid config, cannot print -- version in config file: %lu, current config version: %lu",
+                local_config->config_version, CONFIG_VERSION);
       }
 
     } else {
@@ -108,8 +116,8 @@ void print_cfg(uint16_t flight_num) {
 namespace reader {
 
 void dump_recording(uint16_t flight_num) {
-  if (global_recorder_status == REC_WRITE_TO_FLASH) {
-    log_raw("The recorder is currently active, stop it first!");
+  if (!storage_ready() || recorder_busy()) {
+    log_raw("Storage unavailable or recorder busy.");
     return;
   }
 
@@ -118,6 +126,9 @@ void dump_recording(uint16_t flight_num) {
   auto *read_buf = static_cast<uint8_t *>(pvPortMalloc(READ_BUF_SZ * sizeof(uint8_t)));
 
   if (string_buffer1 == nullptr || string_buffer2 == nullptr || read_buf == nullptr) {
+    vPortFree(string_buffer1);
+    vPortFree(string_buffer2);
+    vPortFree(read_buf);
     log_raw("Cannot allocate enough memory for flight dumping!");
     return;
   }
@@ -138,15 +149,18 @@ void dump_recording(uint16_t flight_num) {
       for (lfs_size_t i = 0; i < static_cast<lfs_size_t>(file_size); i += READ_BUF_SZ) {
         const lfs_size_t chunk = lfs_min(READ_BUF_SZ, file_size - i);
 
-        lfs_file_read(&lfs, &curr_file, read_buf, chunk);
+        if (lfs_file_read(&lfs, &curr_file, read_buf, chunk) != static_cast<lfs_ssize_t>(chunk)) {
+          log_error("Flight read failed!");
+          break;
+        }
 
         int write_idx = 0;
-        for (uint32_t j = 0; j < READ_BUF_SZ / 2; ++j) {
+        for (uint32_t j = 0; j < lfs_min(chunk, READ_BUF_SZ / 2); ++j) {
           write_idx += sprintf(string_buffer1 + write_idx, "%02x ", read_buf[j]);
         }
         log_rawr("%s", string_buffer1);
         write_idx = 0;
-        for (uint32_t j = READ_BUF_SZ / 2; j < READ_BUF_SZ; ++j) {
+        for (uint32_t j = READ_BUF_SZ / 2; j < chunk; ++j) {
           write_idx += sprintf(string_buffer2 + write_idx, "%02x ", read_buf[j]);
         }
         log_rawr("%s\n", string_buffer2);
@@ -155,11 +169,10 @@ void dump_recording(uint16_t flight_num) {
         memset(string_buffer2, 0, STRING_BUF_SZ);
       }
     }
+    lfs_file_close(&lfs, &curr_file);
   } else {
     log_error("Flight %d not found!", flight_num);
   }
-
-  lfs_file_close(&lfs, &curr_file);
 
   vPortFree(string_buffer1);
   vPortFree(string_buffer2);
@@ -169,8 +182,8 @@ void dump_recording(uint16_t flight_num) {
 // NOLINTBEGIN(cppcoreguidelines-pro-type-reinterpret-cast)
 // NOLINTNEXTLINE(readability-function-cognitive-complexity)
 void parse_recording(uint16_t flight_num, rec_entry_type_e filter_mask) {
-  if (global_recorder_status == REC_WRITE_TO_FLASH) {
-    log_raw("The recorder is currently active, stop it first!");
+  if (!storage_ready() || recorder_busy()) {
+    log_raw("Storage unavailable or recorder busy.");
     return;
   }
 
@@ -182,29 +195,42 @@ void parse_recording(uint16_t flight_num, rec_entry_type_e filter_mask) {
   lfs_file_t curr_file;
   if (lfs_file_open(&lfs, &curr_file, filename, LFS_O_RDONLY) == LFS_ERR_OK) {
     rec_elem_t rec_elem{};
-    const lfs_ssize_t file_size = lfs_file_size(&lfs, &curr_file);
-    if (file_size < 0) {
-      log_raw("Invalid file size %ld!", file_size);
-      return;
-    }
+    // Stop at the first incomplete header or payload. Never decode stale bytes.
+    char version_byte{};
+    do {
+      if (lfs_file_read(&lfs, &curr_file, &version_byte, 1) != 1) {
+        log_raw("Incomplete flight log version.");
+        lfs_file_close(&lfs, &curr_file);
+        return;
+      }
+    } while (version_byte != '\0');
 
-    // First bytes represent the code version
-    char tmp_char = '\0';
-    while (lfs_file_read(&lfs, &curr_file, &tmp_char, 1) > 0) {
-      log_raw("read char: %hu", tmp_char);
-      // Read until we encounter the NULL terminator
-      if (tmp_char == 0) {
+    const auto read_payload = [&](auto &field) {
+      if (lfs_file_read(&lfs, &curr_file, &field, sizeof(field)) == sizeof(field)) {
+        return true;
+      }
+      log_raw("Incomplete flight record payload.");
+      lfs_file_close(&lfs, &curr_file);
+      return false;
+    };
+
+    constexpr lfs_size_t header_size = offsetof(rec_elem_t, u);
+    while (true) {
+      const auto bytes = lfs_file_read(&lfs, &curr_file, &rec_elem, header_size);
+      if (bytes == 0) {
         break;
       }
-    }
-
-    while (lfs_file_read(&lfs, &curr_file, reinterpret_cast<uint8_t *>(&rec_elem), 8) > 0) {
+      if (bytes != header_size) {
+        log_raw("Incomplete flight record header.");
+        break;
+      }
       const rec_entry_type_e rec_type = rec_elem.rec_type;
       const rec_entry_type_e rec_type_without_id = get_record_type_without_id(rec_type);
       switch (rec_type_without_id) {
         case IMU: {
-          const size_t elem_sz = sizeof(rec_elem.u.imu);
-          lfs_file_read(&lfs, &curr_file, reinterpret_cast<uint8_t *>(&rec_elem.u.imu), elem_sz);
+          if (!read_payload(rec_elem.u.imu)) {
+            return;
+          }
           if ((rec_type_without_id & filter_mask) > 0) {
             log_raw("%lu|IMU%hu|%d|%d|%d|%d|%d|%d", rec_elem.ts, get_id_from_record_type(rec_type),
                     rec_elem.u.imu.acc.x, rec_elem.u.imu.acc.y, rec_elem.u.imu.acc.z, rec_elem.u.imu.gyro.x,
@@ -212,16 +238,18 @@ void parse_recording(uint16_t flight_num, rec_entry_type_e filter_mask) {
           }
         } break;
         case BARO: {
-          const size_t elem_sz = sizeof(rec_elem.u.baro);
-          lfs_file_read(&lfs, &curr_file, reinterpret_cast<uint8_t *>(&rec_elem.u.imu), elem_sz);
+          if (!read_payload(rec_elem.u.baro)) {
+            return;
+          }
           if ((rec_type_without_id & filter_mask) > 0) {
             log_raw("%lu|BARO%hu|%ld|%ld", rec_elem.ts, get_id_from_record_type(rec_type), rec_elem.u.baro.pressure,
                     rec_elem.u.baro.temperature);
           }
         } break;
         case FLIGHT_INFO: {
-          const size_t elem_sz = sizeof(rec_elem.u.flight_info);
-          lfs_file_read(&lfs, &curr_file, reinterpret_cast<uint8_t *>(&rec_elem.u.imu), elem_sz);
+          if (!read_payload(rec_elem.u.flight_info)) {
+            return;
+          }
           if ((rec_type_without_id & filter_mask) > 0) {
             log_raw("%lu|FLIGHT_INFO|%f|%f|%f", rec_elem.ts, static_cast<double>(rec_elem.u.flight_info.acceleration),
                     static_cast<double>(rec_elem.u.flight_info.height),
@@ -229,8 +257,9 @@ void parse_recording(uint16_t flight_num, rec_entry_type_e filter_mask) {
           }
         } break;
         case ORIENTATION_INFO: {
-          const size_t elem_sz = sizeof(rec_elem.u.orientation_info);
-          lfs_file_read(&lfs, &curr_file, reinterpret_cast<uint8_t *>(&rec_elem.u.imu), elem_sz);
+          if (!read_payload(rec_elem.u.orientation_info)) {
+            return;
+          }
           if ((rec_type_without_id & filter_mask) > 0) {
             log_raw("%lu|ORIENTATION_INFO|%d|%d|%d|%d", rec_elem.ts,
                     rec_elem.u.orientation_info.estimated_orientation[0],
@@ -240,8 +269,9 @@ void parse_recording(uint16_t flight_num, rec_entry_type_e filter_mask) {
           }
         } break;
         case FILTERED_DATA_INFO: {
-          const size_t elem_sz = sizeof(rec_elem.u.filtered_data_info);
-          lfs_file_read(&lfs, &curr_file, reinterpret_cast<uint8_t *>(&rec_elem.u.imu), elem_sz);
+          if (!read_payload(rec_elem.u.filtered_data_info)) {
+            return;
+          }
           if ((rec_type_without_id & filter_mask) > 0) {
             log_raw("%lu|FILTERED_DATA_INFO|%f|%f", rec_elem.ts,
                     static_cast<double>(rec_elem.u.filtered_data_info.filtered_altitude_AGL),
@@ -249,15 +279,17 @@ void parse_recording(uint16_t flight_num, rec_entry_type_e filter_mask) {
           }
         } break;
         case FLIGHT_STATE: {
-          const size_t elem_sz = sizeof(rec_elem.u.flight_state);
-          lfs_file_read(&lfs, &curr_file, reinterpret_cast<uint8_t *>(&rec_elem.u.imu), elem_sz);
+          if (!read_payload(rec_elem.u.flight_state)) {
+            return;
+          }
           if ((rec_type_without_id & filter_mask) > 0) {
             log_raw("%lu|FLIGHT_STATE|%s", rec_elem.ts, GetStr(rec_elem.u.flight_state, fsm_map));
           }
         } break;
         case EVENT_INFO: {
-          const size_t elem_sz = sizeof(rec_elem.u.event_info);
-          lfs_file_read(&lfs, &curr_file, reinterpret_cast<uint8_t *>(&rec_elem.u.imu), elem_sz);
+          if (!read_payload(rec_elem.u.event_info)) {
+            return;
+          }
           if ((rec_type_without_id & filter_mask) > 0) {
             const peripheral_act_t action = rec_elem.u.event_info.action;
             log_raw("%lu|EVENT_INFO|%s|%s|%d", rec_elem.ts, GetStr(rec_elem.u.event_info.event, event_map),
@@ -265,23 +297,26 @@ void parse_recording(uint16_t flight_num, rec_entry_type_e filter_mask) {
           }
         } break;
         case ERROR_INFO: {
-          const size_t elem_sz = sizeof(rec_elem.u.error_info);
-          lfs_file_read(&lfs, &curr_file, reinterpret_cast<uint8_t *>(&rec_elem.u.imu), elem_sz);
+          if (!read_payload(rec_elem.u.error_info)) {
+            return;
+          }
           if ((rec_type_without_id & filter_mask) > 0) {
             log_raw("%lu|ERROR_INFO|%lu", rec_elem.ts, rec_elem.u.error_info.error);
           }
         } break;
         case GNSS_INFO: {
-          const size_t elem_sz = sizeof(rec_elem.u.gnss_info);
-          lfs_file_read(&lfs, &curr_file, reinterpret_cast<uint8_t *>(&rec_elem.u.imu), elem_sz);
+          if (!read_payload(rec_elem.u.gnss_info)) {
+            return;
+          }
           if ((rec_type_without_id & filter_mask) > 0) {
             log_raw("%lu|GNSS_INFO|%f|%f|%hu", rec_elem.ts, static_cast<double>(rec_elem.u.gnss_info.lat),
                     static_cast<double>(rec_elem.u.gnss_info.lon), rec_elem.u.gnss_info.sats);
           }
         } break;
         case VOLTAGE_INFO: {
-          const size_t elem_sz = sizeof(rec_elem.u.voltage_info);
-          lfs_file_read(&lfs, &curr_file, reinterpret_cast<uint8_t *>(&rec_elem.u.imu), elem_sz);
+          if (!read_payload(rec_elem.u.voltage_info)) {
+            return;
+          }
           if ((rec_type_without_id & filter_mask) > 0) {
             /* Convert mV to V by dividing with 1000. */
             log_raw("%lu|VOLTAGE_INFO|%.3f", rec_elem.ts, static_cast<double>(rec_elem.u.voltage_info) / 1000);
@@ -289,7 +324,8 @@ void parse_recording(uint16_t flight_num, rec_entry_type_e filter_mask) {
         } break;
         default:
           log_raw("Impossible recorder entry type: %lu!", rec_type_without_id);
-          break;
+          lfs_file_close(&lfs, &curr_file);
+          return;
       }
     }
     lfs_file_close(&lfs, &curr_file);

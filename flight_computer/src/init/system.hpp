@@ -9,30 +9,27 @@
 
 #include "config/globals.hpp"
 
-void init_storage();
+bool init_storage();
+bool unmount_storage();
+bool begin_maintenance();
+void end_maintenance();
+
+template <typename Sensor>
+bool init_sensor(Sensor& sensor) {
+  for (uint32_t attempt = 0; attempt <= 20; ++attempt) {
+    if (sensor.Init()) {
+      return true;
+    }
+    HAL_Delay(10);
+  }
+  return false;
+}
 
 template <typename TImu, typename TBaro>
 void init_devices(TImu& imu, TBaro& barometer) {
-  // Initialize the IMU
-  uint32_t timeout_counter = 0U;
-  while (!imu.Init()) {
-    HAL_Delay(10);
-    if (++timeout_counter > 20) {
-      log_error("IMU initialization failed");
-      break;
-    }
-  }
-  if (timeout_counter < 20) {
-    imu_initialized[0] = true;
-  }
-
-  // Initialize the Barometer
-  timeout_counter = 0U;
-  while (!barometer.Init()) {
-    HAL_Delay(10);
-    if (++timeout_counter > 20) {
-      log_error("Barometer initialization failed");
-      break;
-    }
+  imu_initialized[0] = init_sensor(imu);
+  baro_initialized[0] = init_sensor(barometer);
+  if (!imu_initialized[0] || !baro_initialized[0]) {
+    log_error("Sensor initialization failed. Preflight inhibited.");
   }
 }

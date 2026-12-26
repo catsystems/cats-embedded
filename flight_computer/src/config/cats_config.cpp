@@ -9,6 +9,7 @@
 #include "util/actions.hpp"
 #include "util/enum_str_maps.hpp"
 #include "util/error_handler.hpp"
+#include "util/log.h"
 
 #include <cstring>
 
@@ -54,8 +55,6 @@ const cats_config_t DEFAULT_CONFIG = {
 
 // NOLINTBEGIN(cppcoreguidelines-avoid-non-const-global-variables)
 cats_config_t global_cats_config = {};
-
-lfs_file_t config_file;
 // NOLINTEND(cppcoreguidelines-avoid-non-const-global-variables)
 
 /** cats config initialization **/
@@ -78,88 +77,148 @@ void cc_defaults(bool use_default_outputs, bool set_by_user) {
   global_cats_config.is_set_by_user = set_by_user;
 }
 
-/** persistence functions **/
+namespace {
+
+// Check the object representation before any typed access to values read from storage.
+// A noncanonical bool or an out-of-range enum must never be evaluated as such.
+bool valid_flag(const bool& flag) {
+  static_assert(sizeof(bool) == sizeof(uint8_t));
+  uint8_t value{};
+  memcpy(&value, &flag, sizeof(value));
+  return value <= 1;
+}
+
+bool valid_phrase(const char (&phrase)[kMaxConnPhraseChars + 1]) {
+  const auto* end = static_cast<const char*>(memchr(phrase, '\0', sizeof(phrase)));
+  return end != nullptr && (end == phrase || (end - phrase) >= kMinConnPhraseChars);
+}
+
+bool valid_action(int16_t id, int16_t arg) {
+  if (id <= ACT_NO_OP || id >= NUM_ACTION_FUNCTIONS) {
+    return false;
+  }
+  switch (id) {
+    case ACT_OS_DELAY:
+      return arg >= 0;
+    case ACT_HIGH_CURRENT_ONE:
+    case ACT_HIGH_CURRENT_TWO:
+    case ACT_LOW_LEVEL_ONE:
+      return arg == 0 || arg == 1;
+    case ACT_SERVO_ONE:
+    case ACT_SERVO_TWO:
+      return arg >= 0 && arg <= 1000;
+    case ACT_SET_RECORDER_STATE:
+      return arg >= REC_OFF && arg <= REC_WRITE_TO_FLASH;
+    default:
+      return false;
+  }
+}
+
+}  // namespace
+
+bool cc_validate(const cats_config_t& config) {
+  const auto& radio = config.telemetry_settings;
+  // Match the settings supported by the CLI. A test-mode config can have an empty radio phrase.
+  const auto& control = config.control_settings;
+  if (config.config_version != CONFIG_VERSION || control.liftoff_acc_threshold < 30 ||
+      control.liftoff_acc_threshold > 80 || control.main_altitude < 10 || config.buzzer_volume > 100 ||
+      config.rec_speed_idx >= NUM_REC_SPEEDS || config.battery_type > ALKALINE || radio.power_level < 16 ||
+      radio.power_level > 30 || radio.adaptive_power > ON || !valid_flag(radio.enable_telemetry) ||
+      !valid_flag(config.enable_testing_mode) || !valid_flag(config.is_set_by_user) ||
+      !valid_phrase(radio.link_phrase) || !valid_phrase(radio.test_phrase)) {
+    return false;
+  }
+  for (const int16_t position : config.initial_servo_position) {
+    if (position < 0 || position > 1000) {
+      return false;
+    }
+  }
+  for (const auto& timer : config.timers) {
+    if (timer.start_event >= NUM_EVENTS || timer.trigger_event >= NUM_EVENTS || timer.duration > 1200000U) {
+      return false;
+    }
+  }
+  for (const auto& row : config.action_array) {
+    for (uint16_t i = 0; i < ACTIONS_PER_EVENT; ++i) {
+      // Zero terminates a variable-length sequence, including rows edited by older CLI versions.
+      if (row[2UL * i] == ACT_NO_OP) {
+        break;
+      }
+      if (!valid_action(row[2UL * i], row[2UL * i + 1])) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
 
 bool cc_load() {
-  bool ret = true;
-  ret &= lfs_file_open(&lfs, &config_file, "config", LFS_O_RDONLY | LFS_O_CREAT) >= 0;
-  ret &=
-      lfs_file_read(&lfs, &config_file, &global_cats_config, sizeof(global_cats_config)) == sizeof(global_cats_config);
-  ret &= lfs_file_close(&lfs, &config_file) >= 0;
-
-  /* Check if the read config makes sense */
-  if (global_cats_config.config_version != CONFIG_VERSION) {
-    log_error("Configuration changed or error in config!");
-    cc_defaults(true, false);
-    ret &= cc_save();
+  lfs_file_t file{};
+  if (lfs_file_open(&lfs, &file, "config", LFS_O_RDONLY) != 0) {
+    return false;
   }
 
+  cats_config_t loaded{};
+  const bool complete = lfs_file_size(&lfs, &file) == sizeof(loaded) &&
+                        lfs_file_read(&lfs, &file, &loaded, sizeof(loaded)) == sizeof(loaded);
+  const bool closed = lfs_file_close(&lfs, &file) == 0;
+  if (!complete || !closed || !cc_validate(loaded)) {
+    return false;
+  }
+
+  global_cats_config = loaded;
   if (!global_cats_config.is_set_by_user) {
-    /* Emit an error if the config is not set by user every time the system boots up. */
     add_error(CATS_ERR_NON_USER_CFG);
     log_warn("Configuration not set by user!");
   }
-
-  return ret;
+  return true;
 }
 
 bool cc_format_save() {
-  /* TODO: format lfs and try saving. */
+  // The legacy CLI retry is subject to the same checks and must never format storage.
   return cc_save();
 }
 
 bool cc_save() {
-  lfs_file_open(&lfs, &config_file, "config", LFS_O_WRONLY | LFS_O_CREAT);
-  lfs_file_rewind(&lfs, &config_file);
-  /* Config saving is successful if the entire global_cats_config struct is written. */
-  const bool ret =
-      lfs_file_write(&lfs, &config_file, &global_cats_config, sizeof(global_cats_config)) == sizeof(global_cats_config);
-  lfs_file_close(&lfs, &config_file);
-  if (!ret) {
-    log_error("Error while saving configuration file!");
-  }
-  return ret;
-}
-
-/**
- * Returns the number of actions configured for an event
- * @param event -
- * @return number of actions mapped to event
- */
-uint16_t cc_get_num_actions(cats_event_e event) {
-  uint16_t i{0};
-  uint16_t nr_actions{0};
-  if (event > (NUM_EVENTS - 1)) {
-    return 0;
-  }
-  // Count the number of entries
-  while ((global_cats_config.action_array[event][i] != 0) && (i < 16)) {
-    i += 2;
-  }
-  nr_actions = i / 2;
-  return nr_actions;
-}
-
-/**
- * Returns the action parameters
- * @param event
- * @param id
- * @param action
- * @return
- */
-bool cc_get_action(cats_event_e event, uint16_t act_idx, config_action_t* action) {
-  if ((action == nullptr) || (cc_get_num_actions(event) < (act_idx + 1))) {
+  if (!cc_validate(global_cats_config)) {
     return false;
   }
 
-  // NOLINTNEXTLINE(bugprone-implicit-widening-of-multiplication-result)
-  const int16_t idx = global_cats_config.action_array[event][act_idx * 2];
-  const int16_t arg = global_cats_config.action_array[event][act_idx * 2 + 1];
-
-  if (idx > 0 && idx <= NUM_ACTION_FUNCTIONS) {
-    action->action_idx = idx;
-    action->arg = arg;
-    return true;
+  // Commit only a complete replacement. An interrupted save leaves the previous config in place.
+  constexpr char pending[] = "config.pending";
+  lfs_file_t file{};
+  if (lfs_file_open(&lfs, &file, pending, static_cast<unsigned>(LFS_O_WRONLY) | LFS_O_CREAT | LFS_O_TRUNC) != 0) {
+    return false;
   }
-  return false;
+  const bool written =
+      lfs_file_write(&lfs, &file, &global_cats_config, sizeof(global_cats_config)) == sizeof(global_cats_config);
+  const bool synced = written && lfs_file_sync(&lfs, &file) == 0;
+  const bool closed = lfs_file_close(&lfs, &file) == 0;
+  return synced && closed && lfs_rename(&lfs, pending, "config") == 0;
+}
+
+uint16_t cc_get_num_actions(cats_event_e event) {
+  if (event >= NUM_EVENTS) {
+    return 0;
+  }
+  uint16_t count = 0;
+  const auto& row = global_cats_config.action_array[event];
+  while (count < ACTIONS_PER_EVENT && row[2UL * count] != ACT_NO_OP) {
+    ++count;
+  }
+  return count;
+}
+
+bool cc_get_action(cats_event_e event, uint16_t act_idx, config_action_t* action) {
+  if (action == nullptr || act_idx >= cc_get_num_actions(event)) {
+    return false;
+  }
+  const auto& row = global_cats_config.action_array[event];
+  const int16_t id = row[2UL * act_idx];
+  const int16_t arg = row[2UL * act_idx + 1];
+  if (!valid_action(id, arg)) {
+    return false;
+  }
+  *action = {.action_idx = id, .arg = arg};
+  return true;
 }

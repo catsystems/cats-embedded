@@ -9,11 +9,13 @@
 #include "target.hpp"
 #include "util/types.hpp"
 
-/* The system will reload the default config when the number changes */
+/* A different version must be explicitly migrated or replaced. */
 constexpr uint32_t CONFIG_VERSION = 212U;
 
 /* Number of supported recording speeds */
 constexpr uint8_t NUM_REC_SPEEDS = 10;
+
+inline constexpr uint16_t ACTIONS_PER_EVENT = 8;
 
 struct cats_config_t {
   /* Needs to be in first position */
@@ -25,7 +27,7 @@ struct cats_config_t {
   // Timers
   config_timer_t timers[NUM_TIMERS]{};
   // Event action map
-  int16_t action_array[NUM_EVENTS][16]{};  // 8 (16/2) actions for each event
+  int16_t action_array[NUM_EVENTS][2 * ACTIONS_PER_EVENT]{};  // Interleaved action IDs and arguments
   int16_t initial_servo_position[2]{};
 
   config_telemetry_t telemetry_settings{};
@@ -46,6 +48,7 @@ void cc_init();
 void cc_defaults(bool use_default_outputs, bool set_by_user);
 
 /** persistence functions - return true on success **/
+bool cc_validate(const cats_config_t& config);
 bool cc_load();
 bool cc_save();
 bool cc_format_save();

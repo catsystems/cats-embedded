@@ -18,7 +18,7 @@ extern "C" {
 #endif
 
 struct emfat_entry_s;
-typedef void (*emfat_readcb_t)(uint8_t *dest, int size, uint32_t offset, struct emfat_entry_s *entry);
+typedef bool (*emfat_readcb_t)(uint8_t *dest, int size, uint32_t offset, struct emfat_entry_s *entry);
 typedef void (*emfat_writecb_t)(const uint8_t *data, int size, uint32_t offset, struct emfat_entry_s *entry);
 
 typedef struct emfat_entry_s {
@@ -43,7 +43,7 @@ typedef struct emfat_entry_s {
     struct emfat_entry_s *sub;
     struct emfat_entry_s *next;
   } priv;
-  uint8_t lfs_flight_idx;  // custom - used for storing lfs flight log index
+  uint32_t lfs_flight_idx;  // custom - used for storing lfs flight log index
 } emfat_entry_t;
 
 typedef struct emfat_s {
@@ -65,7 +65,7 @@ typedef struct emfat_s {
 } emfat_t;
 
 bool emfat_init(emfat_t *emfat, const char *label, emfat_entry_t *entries);
-void emfat_read(emfat_t *emfat, uint8_t *data, uint32_t sector, int num_sectors);
+bool emfat_read(emfat_t *emfat, uint8_t *data, uint32_t sector, int num_sectors);
 void emfat_write(emfat_t *emfat, const uint8_t *data, uint32_t sector, int num_sectors);
 
 #define EMFAT_ENCODE_CMA_TIME(D, M, Y, h, m, s) \

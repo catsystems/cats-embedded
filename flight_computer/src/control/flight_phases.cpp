@@ -3,6 +3,9 @@
 /// SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "control/flight_phases.hpp"
+
+#include <cmath>
+
 #include "config/cats_config.hpp"
 #include "tasks/task_peripherals.hpp"
 
@@ -19,7 +22,13 @@ static void change_state_to(flight_fsm_e new_state, cats_event_e event_to_trigge
 void check_flight_phase(flight_fsm_t *fsm_state, vf32_t acc_data, vf32_t gyro_data, estimation_output_t state_data,
                         const control_settings_t *settings) {
   /* Save old FSM State */
-  const flight_fsm_t old_fsm_state = *fsm_state;
+  const auto old_state = fsm_state->flight_state;
+
+  if (fsm_state->pending_state != INVALID) {
+    change_state_to(fsm_state->pending_state, static_cast<cats_event_e>(fsm_state->pending_event), fsm_state);
+    fsm_state->state_changed = old_state != fsm_state->flight_state;
+    return;
+  }
 
   /* Check FSM State */
   switch (fsm_state->flight_state) {
@@ -46,7 +55,7 @@ void check_flight_phase(flight_fsm_t *fsm_state, vf32_t acc_data, vf32_t gyro_da
       break;
   }
 
-  fsm_state->state_changed = old_fsm_state.flight_state != fsm_state->flight_state;
+  fsm_state->state_changed = old_state != fsm_state->flight_state;
 }
 
 static void check_calibrating_phase(flight_fsm_t *fsm_state, vf32_t acc_data, vf32_t gyro_data) {
@@ -107,9 +116,11 @@ static void check_thrusting_phase(flight_fsm_t *fsm_state, estimation_output_t s
 }
 
 static void check_coasting_phase(flight_fsm_t *fsm_state, estimation_output_t state_data) {
-  /* When velocity is below 0, coasting concludes */
-  if (state_data.velocity < 0) {
+  // Only consecutive, finite descent estimates count towards apogee.
+  if (std::isfinite(state_data.velocity) && state_data.velocity < 0.0F) {
     fsm_state->memory[0]++;
+  } else {
+    fsm_state->memory[0] = 0;
   }
 
   if (fsm_state->memory[0] > APOGEE_SAFETY_COUNTER) {
@@ -161,11 +172,20 @@ static void clear_fsm_memory(flight_fsm_t *fsm_state) {
 }
 
 static void change_state_to(flight_fsm_e new_state, cats_event_e event_to_trigger, flight_fsm_t *fsm_state) {
+  if (trigger_event(event_to_trigger) != osOK) {
+    // Recheck preflight conditions for READY. Preserve already-qualified
+    // flight events until the queue accepts them, even if the signal changes.
+    if (new_state != READY) {
+      fsm_state->pending_state = new_state;
+      fsm_state->pending_event = event_to_trigger;
+    }
+    return;
+  }
+  fsm_state->pending_state = INVALID;
   if (fsm_state->flight_state == THRUSTING) {
     fsm_state->thrust_trigger_time = osKernelGetTickCount();
   }
 
-  trigger_event(event_to_trigger);
   osEventFlagsClear(fsm_flag_id, 0xFF);
   osEventFlagsSet(fsm_flag_id, new_state);
   fsm_state->flight_state = new_state;

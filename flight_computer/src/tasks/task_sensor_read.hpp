@@ -18,23 +18,20 @@ class SensorRead final : public Task<SensorRead, 512> {
   SensorRead() = default;
   explicit SensorRead(sensor::Lsm6dso32* imu, sensor::Ms5607* barometer) : m_imu(imu), m_barometer(barometer) {}
 
-  [[nodiscard]] baro_data_t GetBaro(uint8_t index) const noexcept;
-  [[nodiscard]] imu_data_t GetImu(uint8_t index) const noexcept;
+  struct Frame {
+    imu_data_t imu{};
+    baro_data_t baro{};
+    uint32_t timestamp{};
+    bool imu_valid{};
+    bool baro_valid{};
+  };
+  [[nodiscard]] Frame GetFrame() const noexcept;
 
  private:
   [[noreturn]] void Run() noexcept override;
-
-  enum class BaroReadoutType {
-    kReadBaroTemperature = 1,
-    kReadBaroPressure = 2,
-  };
-
   sensor::Lsm6dso32* m_imu{nullptr};
   sensor::Ms5607* m_barometer{nullptr};
-
-  imu_data_t m_imu_data[NUM_IMU]{};
-  baro_data_t m_baro_data[NUM_BARO]{};
-  BaroReadoutType m_current_readout{BaroReadoutType::kReadBaroTemperature};
+  Frame m_frame{};
 };
 
 }  // namespace task

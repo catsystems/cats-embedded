@@ -12,6 +12,8 @@
 
 #pragma once
 
+#include <atomic>
+
 #include "target.hpp"
 
 enum w25q_id_e {
@@ -41,8 +43,9 @@ struct w25q_t {
   uint32_t block_count{0};
   uint32_t capacity_in_kilobytes{0};
   bool needs_4_byte_addressing{false};
-  uint8_t lock{0};
+  std::atomic<uint8_t> lock{0};
   bool initialized{false};
+  bool may_be_busy{false};  // A failed program may still start when chip select rises.
 };
 
 enum w25q_status_e {
@@ -53,7 +56,10 @@ enum w25q_status_e {
   W25Q_ERR_ERASE,
   W25Q_ERR_TRANSMIT,
   W25Q_ERR_TRANSMIT_CMD,
-  W25Q_ERR_INVALID_PARAM
+  W25Q_ERR_INVALID_PARAM,
+  W25Q_ERR_BUSY,
+  W25Q_ERR_RECEIVE,
+  W25Q_ERR_TIMEOUT,
 };
 
 /**
@@ -62,13 +68,6 @@ enum w25q_status_e {
  * @return W25Q_OK if successful, W25Q_ERR_* otherwise
  */
 w25q_status_e w25q_init();
-
-/**
- * Sends the reset command.
- *
- * @return W25Q_OK if successful, W25Q_ERR_* otherwise
- */
-w25q_status_e w25q_reset();
 
 /**
  * Reads the JEDEC ID of the flash chip.
@@ -113,40 +112,40 @@ w25q_status_e w25q_chip_erase();
  * Write up to one page to the flash.
  *
  * @param buf - Data to be written
- * @param write_addr - Location on the flash chip in which to write the data
- * @param num_bytes_to_write - Amount of data to write, up to 256
+ * @param address - Location on the flash chip in which to write the data
+ * @param count - Amount of data to write, up to 256
  * @return W25Q_OK if successful, W25Q_ERR_* otherwise
  */
-w25q_status_e w25q_write_page(uint8_t *buf, uint32_t write_addr, uint16_t num_bytes_to_write);
+w25q_status_e w25q_write_page(uint8_t *buf, uint32_t address, uint16_t count);
 
 /**
  * Write up to flash capacity.
  *
  * @param buf - Data to be written
- * @param write_addr - Location on the flash chip in which to write the data
- * @param num_bytes_to_write - Amount of data to write
+ * @param address - Location on the flash chip in which to write the data
+ * @param count - Amount of data to write
  * @return W25Q_OK if successful, W25Q_ERR_* otherwise
  */
-w25q_status_e w25q_write_buffer(uint8_t *buf, uint32_t write_addr, uint32_t num_bytes_to_write);
+w25q_status_e w25q_write_buffer(uint8_t *buf, uint32_t address, uint32_t count);
 
 /**
- * Read the
+ * Read up to flash capacity.
  *
  * @param buf - Buffer in which to store the read data
- * @param write_addr - Location on the flash chip from which to read the data
- * @param num_bytes_to_write - Amount of data to read
+ * @param address - Location on the flash chip from which to read the data
+ * @param count - Amount of data to read
  * @return W25Q_OK if successful, W25Q_ERR_* otherwise
  */
-w25q_status_e w25q_read_buffer(uint8_t *buf, uint32_t read_addr, uint32_t num_bytes_to_read);
+w25q_status_e w25q_read_buffer(uint8_t *buf, uint32_t address, uint32_t count);
 
 /**
  * Read status registers from the flash.
  *
- * @param status_reg_num[in] - status register number: 1, 2 or 3
- * @param status_reg_val[out] - value of the status register
+ * @param reg[in] - status register number: 1, 2 or 3
+ * @param value[out] - value of the status register
  * @return W25Q_OK if successful, W25Q_ERR_* otherwise
  */
-w25q_status_e w25q_read_status_reg(uint8_t status_reg_num, uint8_t *status_reg_val);
+w25q_status_e w25q_read_status_reg(uint8_t reg, uint8_t *value);
 
 uint32_t w25q_sector_to_page(uint32_t sector_idx);
 
@@ -160,17 +159,10 @@ uint32_t w25q_block_to_page(uint32_t block_idx);
  */
 bool w25q_is_sector_empty(uint32_t sector_idx);
 
-w25q_status_e w25q_read_sector(uint8_t *buf, uint32_t sector_num, uint32_t offset_in_bytes,
-                               uint32_t bytes_to_read_up_to_sector_size);
-
-w25q_status_e w25q_write_sector(uint8_t *buf, uint32_t sector_num, uint32_t offset_in_bytes,
-                                uint32_t bytes_to_write_up_to_sector_size);
-
-w25q_status_e w25qxx_write_page(uint8_t *buf, uint32_t page_num, uint32_t offset_in_bytes,
-                                uint32_t bytes_to_write_up_to_page_size);
-
-w25q_status_e w25qxx_read_page(uint8_t *buf, uint32_t page_num, uint32_t offset_in_bytes,
-                               uint32_t NumByteToRead_up_to_PageSize);
+w25q_status_e w25q_read_sector(uint8_t *buf, uint32_t sector, uint32_t offset, uint32_t count);
+w25q_status_e w25q_write_sector(uint8_t *buf, uint32_t sector, uint32_t offset, uint32_t count);
+w25q_status_e w25qxx_write_page(uint8_t *buf, uint32_t page, uint32_t offset, uint32_t count);
+w25q_status_e w25qxx_read_page(uint8_t *buf, uint32_t page, uint32_t offset, uint32_t count);
 
 // NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables)
 extern w25q_t w25q;

@@ -10,7 +10,6 @@
 
 #include <cstdint>
 #include <cstring>
-#include <vector>
 
 namespace sensor {
 
@@ -30,42 +29,41 @@ class Lsm6dso32 {
   [[nodiscard]] bool Init() {
     uint8_t temp = 0U;
     // First check the WHO AM I register to determine if sensor responds
-    ReadRegister(static_cast<uint8_t>(Register::kWhoAmI), &temp, 1U);
-    if (temp != static_cast<uint8_t>(0x6CU)) {
+    if (!ReadRegister(static_cast<uint8_t>(Register::kWhoAmI), &temp, 1U) || temp != 0x6CU) {
       return false;
     }
 
     // Configure Accelerometer
     temp = static_cast<uint8_t>(ImuOdr::kOdr104Hz) | static_cast<uint8_t>(AccelerometerFs::kFs32G);
-    WriteRegister(static_cast<uint8_t>(Register::kCtrl1Xl), &temp, 1U);
+    if (!Configure(Register::kCtrl1Xl, temp)) {
+      return false;
+    }
 
     // Configure Gyroscope
     temp = static_cast<uint8_t>(ImuOdr::kOdr104Hz) | static_cast<uint8_t>(GyroscopeFs::kFs2000Dps);
-    WriteRegister(static_cast<uint8_t>(Register::kCtrl2G), &temp, 1U);
-
-    return true;
+    return Configure(Register::kCtrl2G, temp);
   }
 
   /** Read raw gyroscope data from the sensor
    *
    * @param data pointer to write the raw data to, needs to be of size 3!
    */
-  void ReadGyroRaw(int16_t* data) {
+  [[nodiscard]] bool ReadGyroRaw(int16_t* data) {
     // The bit representation inside the imu is exactly the same order as the int16 data register, therefore we want to
     // reinterpret cast the data
     // NOLINTNEXTLINE
-    ReadRegister(static_cast<uint8_t>(Register::kOutXLG), reinterpret_cast<uint8_t*>(data), 6U);
+    return ReadRegister(static_cast<uint8_t>(Register::kOutXLG), reinterpret_cast<uint8_t*>(data), 6U);
   }
 
   /** Read raw accelerometer data from the sensor
    *
    * @param data pointer to write the raw data to, needs to be of size 3!
    */
-  void ReadAccelRaw(int16_t* data) {
+  [[nodiscard]] bool ReadAccelRaw(int16_t* data) {
     // The bit representation inside the imu is exactly the same order as the int16 data register, therefore we want to
     // reinterpret cast the data
     // NOLINTNEXTLINE
-    ReadRegister(static_cast<uint8_t>(Register::kOutXLA), reinterpret_cast<uint8_t*>(data), 6U);
+    return ReadRegister(static_cast<uint8_t>(Register::kOutXLA), reinterpret_cast<uint8_t*>(data), 6U);
   }
 
  private:
@@ -75,32 +73,14 @@ class Lsm6dso32 {
    * @param data pointer to data to store
    * @param length length of read data
    */
-  void ReadRegister(const uint8_t reg, uint8_t* const data, const size_t length) {
+  [[nodiscard]] bool ReadRegister(const uint8_t reg, uint8_t* const data, const size_t length) {
     // Set the read flag of the register
     uint8_t read_reg = reg | static_cast<uint8_t>(0x80U);
     // Read from the sensor
     m_cs.SetLow();
-    m_spi.Transfer(&read_reg, 1U);
-    m_spi.Receive(data, length);
+    const bool ok = m_spi.Transfer(&read_reg, 1U) && m_spi.Receive(data, length);
     m_cs.SetHigh();
-  }
-
-  /** Write to a data register of the IMU
-   *
-   * @param reg register to write
-   * @param data data to write
-   * @param length length of write data
-   */
-  void WriteRegister(const uint8_t reg, const uint8_t* data, const size_t length) {
-    // Concatenate the register and the data
-    // NOLINTNEXTLINE(cppcoreguidelines-init-variables) linter is confused
-    std::vector<uint8_t> concatenated{};
-    concatenated.push_back(reg);
-    concatenated.insert(concatenated.end(), data, data + length);
-    // Transfer the data
-    m_cs.SetLow();
-    m_spi.Transfer(concatenated.data(), length + 1U);
-    m_cs.SetHigh();
+    return ok;
   }
 
   /// Scoped sensor register enum
@@ -111,6 +91,15 @@ class Lsm6dso32 {
     kOutXLG = 0x22,
     kOutXLA = 0x28,
   };
+
+  bool Configure(Register reg, uint8_t value) {
+    uint8_t command[]{static_cast<uint8_t>(reg), value};
+    m_cs.SetLow();
+    const bool sent = m_spi.Transfer(command, sizeof(command));
+    m_cs.SetHigh();
+    uint8_t actual{};
+    return sent && ReadRegister(command[0], &actual, 1U) && actual == value;
+  }
 
   /// Scoped sensor output data rate enum
   enum class ImuOdr : uint8_t {

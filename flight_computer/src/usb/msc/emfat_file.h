@@ -9,12 +9,16 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stdint.h>
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-bool emfat_init_files();
+bool emfat_init_files(void);
+uint32_t emfat_capacity_sectors(void);
+bool emfat_read_sector(uint32_t lba, uint8_t *data);
+void emfat_invalidate_files(void);
 
 #ifdef __cplusplus
 }

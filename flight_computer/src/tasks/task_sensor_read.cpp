@@ -11,74 +11,54 @@
 #include "util/log.h"
 #include "util/task_util.hpp"
 
-/** Private Function Declarations **/
+#include "FreeRTOS.h"
+#include "task.h"
 
 namespace task {
 
-baro_data_t SensorRead::GetBaro(uint8_t index) const noexcept { return m_baro_data[index]; }
+SensorRead::Frame SensorRead::GetFrame() const noexcept {
+  taskENTER_CRITICAL();
+  const auto frame = m_frame;
+  taskEXIT_CRITICAL();
+  return frame;
+}
 
-imu_data_t SensorRead::GetImu(uint8_t index) const noexcept { return m_imu_data[index]; }
-
-/** Exported Function Definitions **/
-
-/**
- * @brief Function implementing the task_sens_read thread.
- * @param argument: Not used
- * @retval None
- */
 [[noreturn]] void SensorRead::Run() noexcept {
-  /* Initialize IMU data variables */
-  m_barometer->Prepare(sensor::Ms5607::Request::kTemperature);
-  osDelay(5);
-
-  uint32_t tick_count = osKernelGetTickCount();
-  /* This task is sampled with 2 times the control sampling frequency to maximize speed of the barometer. In one
-   * timestep the Baro pressure is read out and then the Baro Temperature. The other sensors are only read out one in
-   * two times. */
-  constexpr uint32_t tick_update = sysGetTickFreq() / static_cast<uint32_t>(2 * CONTROL_SAMPLING_FREQ);
+  static_assert(NUM_IMU == 1 && NUM_BARO == 1);
+  using Request = sensor::Ms5607::Request;
+  constexpr uint32_t half_period = sysGetTickFreq() / CONTROL_SAMPLING_FREQ / 2U;
+  Frame frame{};
   while (true) {
-    // Readout the baro register
-    m_barometer->Read();
-
-    // Prepare new readout for the baro
-    if (m_current_readout == SensorRead::BaroReadoutType::kReadBaroPressure) {
-      m_barometer->Prepare(sensor::Ms5607::Request::kPressure);
-      m_current_readout = SensorRead::BaroReadoutType::kReadBaroTemperature;
-    } else {
-      m_barometer->Prepare(sensor::Ms5607::Request::kTemperature);
-      m_current_readout = SensorRead::BaroReadoutType::kReadBaroPressure;
-      /* For Simulator */
-      if (simulation_started) {
-        for (int i = 0; i < NUM_BARO; i++) {
-          m_baro_data[i].pressure = global_baro_sim[i].pressure;
-        }
-      } else {
-        m_barometer->GetMeasurement(m_baro_data[0].pressure, m_baro_data[0].temperature);
-      }
-
-      /* Save Barometric Data */
-      for (int i = 0; i < NUM_BARO; i++) {
-        record(tick_count, add_id_to_record_type(BARO, i), &(m_baro_data[0]));
-      }
-
-      /* Read and Save IMU Data */
-      for (int i = 0; i < NUM_IMU; i++) {
-        if (simulation_started) {
-          m_imu_data[i].acc = global_imu_sim[i].acc;
-        } else {
-          if (imu_initialized[i]) {
-            // NOLINTBEGIN(cppcoreguidelines-pro-type-reinterpret-cast)
-            m_imu->ReadGyroRaw(reinterpret_cast<int16_t *>(&m_imu_data[i].gyro));
-            m_imu->ReadAccelRaw(reinterpret_cast<int16_t *>(&m_imu_data[i].acc));
-            // NOLINTEND(cppcoreguidelines-pro-type-reinterpret-cast)
-          }
-        }
-        record(tick_count, add_id_to_record_type(IMU, i), &(m_imu_data[i]));
-      }
+    // Require one complete temperature/pressure pair. Never catch up by
+    // reading a conversion twice or before its conversion interval elapsed.
+    bool valid = baro_initialized[0] && m_barometer->Prepare(Request::kTemperature);
+    osDelay(half_period);
+    valid = valid && m_barometer->Read() && m_barometer->Prepare(Request::kPressure);
+    osDelay(half_period);
+    frame.baro_valid = valid && m_barometer->Read();
+    if (frame.baro_valid) {
+      m_barometer->GetMeasurement(frame.baro.pressure, frame.baro.temperature);
     }
-
-    tick_count += tick_update;
-    osDelayUntil(tick_count);
+    imu_data_t raw{};
+    frame.imu_valid = imu_initialized[0] && m_imu->ReadGyroRaw(&raw.gyro.x) && m_imu->ReadAccelRaw(&raw.acc.x);
+    if (frame.imu_valid) {
+      frame.imu = raw;
+    }
+    if (simulation_started) {
+      frame.baro.pressure = global_baro_sim[0].pressure;
+      frame.imu.acc = global_imu_sim[0].acc;
+      frame.baro_valid = frame.imu_valid = true;
+    }
+    frame.timestamp = osKernelGetTickCount();
+    taskENTER_CRITICAL();
+    m_frame = frame;
+    taskEXIT_CRITICAL();
+    if (frame.baro_valid) {
+      record(frame.timestamp, BARO, &frame.baro);
+    }
+    if (frame.imu_valid) {
+      record(frame.timestamp, IMU, &frame.imu);
+    }
   }
 }
 
