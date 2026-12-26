@@ -50,7 +50,7 @@ inline constexpr uint32_t REC_ID_MASK = 0x0000000F;
 // Queue-only delimiter. Never written to a flight file.
 inline constexpr auto REC_STOP_MARKER = static_cast<rec_entry_type_e>(0);
 
-enum rec_cmd_type_e { REC_CMD_INVALID = 0, REC_CMD_FILL_Q = 1, REC_CMD_FILL_Q_STOP, REC_CMD_WRITE, REC_CMD_WRITE_STOP };
+enum rec_cmd_type_e { REC_CMD_INVALID = 0, REC_CMD_FILL_Q = 1, REC_CMD_STOP, REC_CMD_WRITE, REC_CMD_REFILL };
 
 struct flight_info_t {
   float32_t height;

@@ -77,10 +77,7 @@ void write_flight() {
   uint16_t used = 0;
   uint16_t since_sync = 0;
   rec_elem_t sample{};
-  // A completely full queue cannot take the stop marker. In that case drain
-  // at most one queue capacity, even if preflight data keeps arriving.
-  uint32_t remaining = REC_QUEUE_SIZE;
-  while (remaining > 0) {
+  while (true) {
     const bool stopping = recorder_closing.load();
     if (osMessageQueueGet(rec_queue, &sample, nullptr, stopping ? 0U : 100U) != osOK) {
       if (stopping) {
@@ -90,9 +87,6 @@ void write_flight() {
     }
     if (sample.rec_type == REC_STOP_MARKER) {
       break;
-    }
-    if (stopping) {
-      --remaining;
     }
     if (!healthy) {
       // Release queued records without retrying a failed file from the flight loop.
@@ -142,29 +136,29 @@ bool set_recorder_state(int16_t state) {
     return false;
   }
   const auto previous = global_recorder_status;
-  const auto requested = static_cast<recorder_status_e>(state);
+  auto requested = static_cast<recorder_status_e>(state);
   bool accepted = storage_ready() && !recorder_closing.load();
   if (accepted && previous != requested) {
     const bool stopping = previous == REC_WRITE_TO_FLASH;
-    rec_cmd_type_e command = REC_CMD_FILL_Q_STOP;
-    if (stopping) {
-      command = REC_CMD_WRITE_STOP;
-    } else if (requested == REC_WRITE_TO_FLASH) {
+    rec_cmd_type_e command = REC_CMD_STOP;
+    if (requested == REC_WRITE_TO_FLASH) {
       command = REC_CMD_WRITE;
     } else if (requested == REC_FILL_QUEUE) {
-      command = REC_CMD_FILL_Q;
+      command = stopping ? REC_CMD_REFILL : REC_CMD_FILL_Q;
     }
     accepted = osMessageQueuePut(rec_cmd_queue, &command, 0U, 0U) == osOK;
     if (accepted) {
       if (stopping) {
         const rec_elem_t end_of_flight{.ts = 0, .rec_type = REC_STOP_MARKER, .u = {}};
-        // A full queue cannot take the marker. The consumer bounds that drain.
-        (void)osMessageQueuePut(rec_queue, &end_of_flight, 0U, 0U);
+        // Without a delimiter, pause prefill until the consumer has drained the old file.
+        if (osMessageQueuePut(rec_queue, &end_of_flight, 0U, 0U) != osOK) {
+          requested = REC_OFF;
+        }
       }
       if (command == REC_CMD_WRITE) {
         init_global_flight_stats();
       }
-      recorder_closing = stopping || command == REC_CMD_FILL_Q_STOP;
+      recorder_closing = stopping || command == REC_CMD_STOP;
       global_recorder_status = requested;
     }
   }
@@ -189,27 +183,20 @@ namespace task {
       case REC_CMD_INVALID:
         log_error("Invalid command value!");
         break;
+      case REC_CMD_REFILL:
+        global_recorder_status = REC_FILL_QUEUE;
+        recorder_closing = false;
+        [[fallthrough]];
       case REC_CMD_FILL_Q:
         fill_queue();
         break;
-      case REC_CMD_FILL_Q_STOP:
+      case REC_CMD_STOP:
         osMessageQueueReset(rec_queue);
         recorder_closing = false;
         break;
       case REC_CMD_WRITE:
         write_flight();
         break;
-      case REC_CMD_WRITE_STOP: {
-        const bool refill = global_recorder_status == REC_FILL_QUEUE;
-        if (!refill) {
-          osMessageQueueReset(rec_queue);
-        }
-        recorder_closing = false;
-        if (refill) {
-          // Frames after the delimiter belong to the next preflight history.
-          fill_queue();
-        }
-      } break;
       default:
         log_error("Unknown command value: %u", curr_rec_cmd);
         break;
