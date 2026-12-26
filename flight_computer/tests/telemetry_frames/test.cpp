@@ -1,0 +1,159 @@
+// Copyright (C) 2026 Control and Telemetry Systems GmbH
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#include <cassert>
+#include <cmath>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <string_view>
+#include <vector>
+
+using float32_t = float;
+#include "tasks/telemetry_uart.hpp"
+#include "util/crc.hpp"
+#include "util/gnss.hpp"
+#include "util/telemetry_reg.hpp"
+
+constexpr int kMinConnPhraseChars = 4;
+enum { INVALID, THRUSTING, TOUCHDOWN, ON, ADC_PYRO1, ADC_PYRO2, GNSS_INFO, PYRO_EN_GPIO_Port, PYRO_EN_Pin };
+enum { GPIO_PIN_RESET, GPIO_PIN_SET };
+enum cats_event_e { EV_CALIBRATE, EV_CUSTOM_2 = 8 };
+struct {
+  bool enable_testing_mode{};
+  struct {
+    char test_phrase[12]{};
+    char link_phrase[12]{"link"};
+    bool enable_telemetry{true};
+    uint8_t power_level{}, adaptive_power{};
+  } telemetry_settings;
+} global_cats_config;
+struct {
+  gnss_time_t liftoff_time{};
+} global_flight_stats;
+char telemetry_code_version[20]{};
+struct estimation_output_t {
+  float height{}, velocity{};
+};
+namespace task {
+template <typename T, int Size>
+struct Task {
+  virtual void Run() noexcept = 0;
+  void Start() { Run(); }
+  int m_fsm_enum = THRUSTING;
+  bool GetNewFsmEnum() { return true; }
+};
+struct StateEstimation {
+  estimation_output_t GetEstimationOutput() const { return {}; }
+};
+struct Buzzer {
+  enum class BeepCode { kTesting, kTestingArmed };
+  void Beep(BeepCode) const {}
+};
+}  // namespace task
+
+#define log_info(...)         ((void)0)
+#define get_error_by_tag(tag) false
+constexpr int CATS_ERR_TELEMETRY_HOT = 1;
+constexpr int TELEMETRY_SAMPLING_FREQ = 10;
+constexpr int sysGetTickFreq() { return 1000; }
+int battery_voltage_byte() { return 0; }
+int adc_get(int) { return 0; }
+uint32_t osKernelGetTickCount() { return 5300; }
+void osDelay(uint32_t) {}
+void osDelayUntil(uint32_t);
+
+unsigned power_ons{}, events{}, hot{};
+void add_error(int) { ++hot; }
+void HAL_GPIO_WritePin(int, int, int level) { power_ons += level; }
+void trigger_event(cats_event_e event, bool unique) {
+  assert(event == EV_CUSTOM_2 && !unique);
+  ++events;
+}
+std::vector<gnss_position_t> fixes;
+void record(uint32_t ts, int type, const void* value) {
+  assert(ts == 5300 && type == GNSS_INFO);
+  fixes.push_back(*static_cast<const gnss_position_t*>(value));
+}
+
+#include "tasks/task_telemetry.cpp"
+
+std::vector<uint8_t> stream;
+namespace task::telemetry_uart {
+void StartReceive() noexcept {}
+void Transmit(uint8_t*, uint16_t) noexcept {}
+ReadResult ReadByte(uint8_t& byte) noexcept {
+  static size_t pos = 0;
+  if (pos == stream.size()) return ReadResult::kEmpty;
+  byte = stream[pos++];
+  return ReadResult::kByte;
+}
+}  // namespace task::telemetry_uart
+
+void frame(uint8_t op, const void* data, uint8_t length) {
+  const auto start = stream.size();
+  stream.push_back(op);
+  stream.push_back(length);
+  const auto* bytes = static_cast<const uint8_t*>(data);
+  stream.insert(stream.end(), bytes, bytes + length);
+  stream.push_back(crc8(stream.data() + start, length + 2));
+}
+
+bool accept{};
+void osDelayUntil(uint32_t) {
+  // End the task after draining the entire stream in one service interval.
+  assert(fixes.size() == 2 && fixes[0].lat == 48 && fixes[0].sats == 8);
+  assert(fixes[1].lon == -3 && fixes[1].sats == 10);
+  assert(global_flight_stats.liftoff_time.hour == 12 && global_flight_stats.liftoff_time.sec == 57);
+  assert(std::strcmp(telemetry_code_version, "v3") == 0);
+  assert(hot == 1);
+  assert(power_ons == (accept ? 3U : 0U) && events == (accept ? 1U : 0U));
+  std::exit(0);
+}
+
+int main(int, char** argv) {
+  const std::string_view mode = argv[1];
+  global_cats_config.enable_testing_mode = mode != "flight";
+  if (mode != "empty") std::strcpy(global_cats_config.telemetry_settings.test_phrase, "test");
+  if (mode == "disabled") global_cats_config.telemetry_settings.enable_telemetry = false;
+  if (mode == "nolink") global_cats_config.telemetry_settings.link_phrase[0] = 0;
+  accept = mode == "test";
+
+  const float a[]{48, 1, 0}, b[]{0, -3, 0}, bad[]{NAN, 2, 0};
+  frame(CMD_GNSS_INFO, "\x07", 1);
+  frame(CMD_GNSS_LOC, a, 12);
+  frame(CMD_GNSS_INFO, "\x08", 1);
+  frame(CMD_GNSS_LOC, b, 12);
+  frame(CMD_GNSS_INFO, "\x0a", 1);
+  frame(CMD_GNSS_LOC, a, 8);
+  frame(CMD_GNSS_LOC, bad, 12);
+  frame(CMD_GNSS_INFO, "\x09", 1);
+  frame(CMD_GNSS_TIME, "\x39\x20\x0c", 3);
+  frame(CMD_GNSS_TIME, "\x01", 1);
+  frame(CMD_GNSS_TIME, "\x01\x01\x18", 3);
+  frame(CMD_VERSION_INFO, "long", 4);
+  frame(CMD_VERSION_INFO, "v3", 2);
+  const float temperature = 70.F;
+  frame(CMD_TEMP_INFO, &temperature, 4);
+  frame(CMD_TEMP_INFO, &temperature, 3);
+
+  uint8_t command[16]{0x72};
+  const uint8_t phrase[]{'t', 'e', 's', 't'};
+  const uint32_t passcode = mode == "empty" ? 0 : crc32(phrase, sizeof(phrase));
+  std::memcpy(command + 1, &passcode, sizeof(passcode));
+  command[15] = 0xfe;
+  command[6] = 2;
+  frame(CMD_RX, command, 16);  // invalid enable value
+  command[6] = 1;
+  for (int len = 0; len < 15; ++len) frame(CMD_RX, command, len);
+  command[5] = EV_CUSTOM_2;
+  frame(CMD_RX, command, 16);  // cannot arm directly with an action
+  command[5] = 0;
+  frame(CMD_RX, command, 15);
+  command[5] = EV_CUSTOM_2;
+  frame(CMD_RX, command, 16);
+  frame(CMD_RX, command, 16);  // repeating a held command must not repeat the action
+
+  task::Buzzer buzzer;
+  task::Telemetry(nullptr, buzzer).Start();
+}

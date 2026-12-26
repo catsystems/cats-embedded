@@ -4,6 +4,7 @@
 
 #include "tasks/task_telemetry.hpp"
 
+#include <cmath>
 #include <cstring>
 
 #include "config/cats_config.hpp"
@@ -96,7 +97,13 @@ void Telemetry::ParseRxMessage(packed_rx_msg_t* rx_payload) noexcept {
   }
 
   /* Check if the test phrase matches */
-  if (rx_payload->passcode != m_test_phrase_crc) {
+  if (rx_payload->passcode != m_test_phrase_crc || rx_payload->enable_testing_telemetry > 1 ||
+      rx_payload->event > EV_CUSTOM_2) {
+    return;
+  }
+
+  // Only a neutral command can arm a new session.
+  if (rx_payload->event != 0 && rx_payload->enable_testing_telemetry && !m_testing_armed) {
     return;
   }
 
@@ -114,12 +121,12 @@ void Telemetry::ParseRxMessage(packed_rx_msg_t* rx_payload) noexcept {
 
   /* Check if we received a zero; if we do, a new event can be triggered */
   if (rx_payload->event == 0) {
-    m_event_reset = true;
+    m_event_reset = m_testing_armed;
   }
 
   /* Add event to eventqueue if its a valid event, if the flight computer is armed and if the last triggered event was
    * cleared by the groundstation */
-  if ((rx_payload->event <= EV_CUSTOM_2) && (rx_payload->event > EV_CALIBRATE) && m_testing_armed && m_event_reset) {
+  if ((rx_payload->event > EV_CALIBRATE) && m_testing_armed && m_event_reset) {
     trigger_event(static_cast<cats_event_e>(rx_payload->event), false);
     /* Event thrown, set boolean to false and wait until groundstation clears the event again before triggering new
      * events */
@@ -132,13 +139,15 @@ void Telemetry::ParseRxMessage(packed_rx_msg_t* rx_payload) noexcept {
   /* Give the telemetry hardware some time to initialize */
   osDelay(5000);
 
-  /* Check if we are in testing mode */
-  bool testing_enabled = false;
-  /* Check if valid link parameters are set for testing mode to be enabled */
-  /* If no test phrase is set, don't allow testing mode */
-  if (global_cats_config.telemetry_settings.test_phrase[0] != '\0') {
-    testing_enabled = global_cats_config.enable_testing_mode;
-    const char* test_phrase = global_cats_config.telemetry_settings.test_phrase;
+  // Only accept test commands in the mode selected at boot, with a configured test phrase.
+  const auto& settings = global_cats_config.telemetry_settings;
+  const bool link_enabled = settings.enable_telemetry && settings.link_phrase[0] != '\0' &&
+                            memchr(settings.link_phrase, '\0', sizeof(settings.link_phrase)) != nullptr;
+  const auto& test_phrase = settings.test_phrase;
+  m_accept_test_commands = m_testing_enabled && link_enabled &&
+                           memchr(test_phrase, '\0', sizeof(test_phrase)) != nullptr &&
+                           strlen(test_phrase) >= kMinConnPhraseChars;
+  if (m_accept_test_commands) {
     // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
     m_test_phrase_crc = crc32(reinterpret_cast<const uint8_t*>(test_phrase), strlen(test_phrase));
   }
@@ -150,7 +159,7 @@ void Telemetry::ParseRxMessage(packed_rx_msg_t* rx_payload) noexcept {
   osDelay(100);
 
   /* if we are in the testing mode, set the receiver to bidirectional mode */
-  if (testing_enabled) {
+  if (m_accept_test_commands) {
     SendSettings(CMD_MODE, BIDIRECTIONAL);
   } else {
     SendSettings(CMD_MODE, UNIDIRECTIONAL);
@@ -159,9 +168,8 @@ void Telemetry::ParseRxMessage(packed_rx_msg_t* rx_payload) noexcept {
   osDelay(100);
 
   /* Only start the telemetry when a link phrase is set and if the telemetry is enabled. */
-  if ((global_cats_config.telemetry_settings.link_phrase[0] != '\0') &&
-      (global_cats_config.telemetry_settings.enable_telemetry)) {
-    SendLinkPhrase();
+  if (link_enabled) {
+    SendLinkPhrase(strlen(settings.link_phrase));
     osDelay(100);
     SendEnable();
   } else {
@@ -247,6 +255,11 @@ void Telemetry::ParseRxMessage(packed_rx_msg_t* rx_payload) noexcept {
         case STATE_CRC: {
           const uint8_t crc = crc8(uart_buffer, uart_index + 2);
           if (crc == ch) {
+            // Preserve each fix in a burst, including satellite updates following that fix.
+            if (gnss_position_received && uart_buffer[INDEX_OP] == CMD_GNSS_LOC) {
+              record(tick_count, GNSS_INFO, &gnss_data.position);
+              gnss_position_received = false;
+            }
             gnss_position_received |= Parse(uart_buffer[INDEX_OP], &uart_buffer[2], uart_buffer[INDEX_LEN], &gnss_data);
           }
           uart_index = 0;
@@ -291,7 +304,7 @@ void Telemetry::ParseRxMessage(packed_rx_msg_t* rx_payload) noexcept {
     RequestVersionNum();
 
     /* Disable the pyro channels if we are in testing mode and the timeout is achieved */
-    if ((osKernelGetTickCount() - m_testing_timeout) > 2000 && testing_enabled) {
+    if ((osKernelGetTickCount() - m_testing_timeout) > 2000 && m_accept_test_commands) {
       HAL_GPIO_WritePin(PYRO_EN_GPIO_Port, PYRO_EN_Pin, GPIO_PIN_RESET);
       m_testing_armed = false;
     }
@@ -317,52 +330,55 @@ bool Telemetry::CheckValidOpCode(uint8_t op_code) noexcept {
  * @return
  */
 bool Telemetry::Parse(uint8_t op_code, const uint8_t* buffer, uint32_t length, gnss_data_t* gnss) noexcept {
-  if (length < 1) {
+  if (length < 1 || length > 16) {
     return false;
   }
 
-  bool gnss_position_received = false;
-
   if (op_code == CMD_RX) {
-    packed_rx_msg_t rx_payload{};
-    memcpy(&rx_payload, buffer, length);
-    ParseRxMessage(&rx_payload);
-    // log_info("RX received");
-  } else if (op_code == CMD_INFO) {
-    // log_info("Link Info received");
-  } else if (op_code == CMD_GNSS_LOC) {
-    gnss_position_received = true;
-    memcpy(&(gnss->position.lat), buffer, 4);
-    memcpy(&(gnss->position.lon), &buffer[4], 4);
+    // The radio may append a sixteenth byte to the ground station's 15-byte command.
+    static_assert(sizeof(packed_rx_msg_t) == 15);
+    if (m_accept_test_commands && (length == sizeof(packed_rx_msg_t) || length == 16)) {
+      packed_rx_msg_t rx_payload{};
+      memcpy(&rx_payload, buffer, sizeof(rx_payload));
+      ParseRxMessage(&rx_payload);
+    }
+  } else if (op_code == CMD_GNSS_LOC && length == 12) {
+    // Two floats followed by the altitude, which Vega does not use.
+    float lat{};
+    float lon{};
+    memcpy(&lat, buffer, sizeof(lat));
+    memcpy(&lon, buffer + sizeof(lat), sizeof(lon));
+    if (!std::isfinite(lat) || !std::isfinite(lon) || std::fabs(lat) > 90.F || std::fabs(lon) > 180.F ||
+        (lat == 0.F && lon == 0.F)) {
+      return false;
+    }
+    gnss->position.lat = lat;
+    gnss->position.lon = lon;
     log_info("[GNSS location]: LAT: %f, LON: %f", (double)gnss->position.lat, (double)gnss->position.lon);
-  } else if (op_code == CMD_GNSS_INFO) {
-    gnss_position_received = true;
+    return true;
+  } else if (op_code == CMD_GNSS_INFO && length == 1) {
     gnss->position.sats = buffer[0];
     log_info("[GNSS info]: sats: %u", gnss->position.sats);
-  } else if (op_code == CMD_GNSS_TIME) {
+  } else if (op_code == CMD_GNSS_TIME && length == 3 && buffer[2] < 24 && buffer[1] < 60 && buffer[0] < 60) {
     gnss->time = (gnss_time_t){.hour = buffer[2], .min = buffer[1], .sec = buffer[0]};
     log_info("[GNSS time]: %02hu:%02hu:%02hu UTC", gnss->time.hour, gnss->time.min, gnss->time.sec);
-  } else if (op_code == CMD_TEMP_INFO) {
-    memcpy(&m_amplifier_temperature, buffer, 4);
+  } else if (op_code == CMD_TEMP_INFO && length == sizeof(m_amplifier_temperature)) {
+    memcpy(&m_amplifier_temperature, buffer, sizeof(m_amplifier_temperature));
     if (m_amplifier_temperature > k_amplifier_hot_limit) {
       add_error(CATS_ERR_TELEMETRY_HOT);
     }
-  } else if (op_code == CMD_VERSION_INFO) {
-    for (uint32_t i = 0; i < length; i++) {
-      telemetry_code_version[i] = static_cast<char>(buffer[i]);
-    }
-
-  } else {
-    log_error("Unknown Op Code");
+  } else if (op_code == CMD_VERSION_INFO && length < sizeof(telemetry_code_version)) {
+    memcpy(telemetry_code_version, buffer, length);
+    telemetry_code_version[length] = '\0';
   }
 
-  return gnss_position_received;
+  return false;
 }
 
-void Telemetry::SendLinkPhrase() noexcept {
+void Telemetry::SendLinkPhrase(uint32_t length) noexcept {
   const char* phrase = global_cats_config.telemetry_settings.link_phrase;
   // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast) char* and uint8_t* are interchangeable
-  uint32_t uplink_phrase_crc = crc32(reinterpret_cast<const uint8_t*>(phrase), strlen(phrase));
+  uint32_t uplink_phrase_crc = crc32(reinterpret_cast<const uint8_t*>(phrase), length);
   uint8_t out[7];  // 1 OP + 1 LEN + 4 DATA + 1 CRC
   out[0] = CMD_LINK_PHRASE;
   out[1] = 4;

@@ -44,7 +44,7 @@ class Telemetry final : public Task<Telemetry, 1024> {
     /* Event which needs to be triggered */
     uint8_t event;
     /* If this bit is set to one, the flight computer arms itself for testing; only then can events be triggered */
-    bool enable_testing_telemetry;
+    uint8_t enable_testing_telemetry;
     uint32_t dummy1;
     uint32_t dummy2;
   } __attribute__((packed));
@@ -52,6 +52,7 @@ class Telemetry final : public Task<Telemetry, 1024> {
   uint32_t m_test_phrase_crc = 0;
   /* used to notify the groundstation that the flight computer is in testing mode */
   bool m_testing_enabled;
+  bool m_accept_test_commands = false;
   /* used to notify the groundstation if the testing is armed */
   bool m_testing_armed = false;
   /* used to check if the current groundstation event was already triggered and that we are waiting for the
@@ -65,7 +66,7 @@ class Telemetry final : public Task<Telemetry, 1024> {
                      estimation_output_t estimation_data) const noexcept;
   void ParseRxMessage(packed_rx_msg_t* rx_payload) noexcept;
   bool Parse(uint8_t op_code, const uint8_t* buffer, uint32_t length, gnss_data_t* gnss) noexcept;
-  static void SendLinkPhrase() noexcept;
+  static void SendLinkPhrase(uint32_t length) noexcept;
   static void SendSettings(uint8_t command, uint8_t value) noexcept;
   static void SendEnable() noexcept;
   static void SendDisable() noexcept;
