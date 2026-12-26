@@ -2,11 +2,15 @@
 ///
 /// SPDX-License-Identifier: GPL-3.0-or-later
 
-#include "tasks/task_flight_fsm.hpp"
+#ifdef CATS_REPLAY
+#include "bench.hpp"
+#endif
+
 #include "cmsis_os.h"
 #include "config/cats_config.hpp"
 #include "config/globals.hpp"
 #include "control/flight_phases.hpp"
+#include "tasks/task_flight_fsm.hpp"
 #include "tasks/task_peripherals.hpp"
 #include "util/enum_str_maps.hpp"
 #include "util/log.h"
@@ -29,6 +33,9 @@ namespace task {
   uint32_t tick_count = osKernelGetTickCount();
   constexpr uint32_t tick_update = sysGetTickFreq() / CONTROL_SAMPLING_FREQ;
   while (true) {
+#ifdef CATS_REPLAY
+    bench_check_end();
+#endif
     /* Check Flight Phases */
     check_flight_phase(&flight_state, m_task_preprocessing.GetSIData().acc, m_task_preprocessing.GetSIData().gyro,
                        m_task_state_estimation.GetEstimationOutput(), &settings);

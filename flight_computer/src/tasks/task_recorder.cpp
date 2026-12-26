@@ -7,13 +7,17 @@
 #include <cstdio>
 #include <cstring>
 
+#include "util/trace_hooks.h"
+#ifdef CATS_REPLAY
+#include "bench.hpp"
+#include "storage.hpp"
+#endif
 #include "cmsis_os.h"
 #include "config/globals.hpp"
 #include "flash/lfs_custom.hpp"
 #include "flash/recorder.hpp"
 #include "tasks/task_recorder.hpp"
 #include "util/log.h"
-#include "util/trace_hooks.h"
 
 namespace {
 
@@ -40,8 +44,12 @@ bool check_io(int32_t result, int32_t expected = 0) {
 }
 
 bool start_recording(lfs_file_t *file) {
+#ifdef CATS_REPLAY
+  if (flight_counter == UINT32_MAX || !check_io(lfs_file_open(&lfs, &fc_file, kBenchCounterPath, kCreateNew))) {
+#else
   constexpr int flags = static_cast<unsigned>(LFS_O_RDWR) | LFS_O_CREAT;
   if (flight_counter == UINT32_MAX || !check_io(lfs_file_open(&lfs, &fc_file, "flight_counter", flags))) {
+#endif
     return false;
   }
   const uint32_t next = flight_counter + 1;
@@ -131,6 +139,9 @@ void write_flight() {
     CATS_MARK(CATS_TRACE_LIFECYCLE, CATS_LIFE_CLOSE, false);
   }
   CATS_END(CATS_OP_CLOSE, osMessageQueueGetCount(rec_queue));
+#ifdef CATS_REPLAY
+  bench_finish_recording();
+#endif
 }
 
 }  // namespace
@@ -153,6 +164,12 @@ bool set_recorder_state(int16_t state) {
   const auto previous = global_recorder_status;
   auto requested = static_cast<recorder_status_e>(state);
   bool accepted = !recorder_closing.load();
+#ifdef CATS_REPLAY
+  // A queued action must not start another file after the sensor stream ends.
+  if (requested == REC_WRITE_TO_FLASH && !bench_recording_allowed()) {
+    accepted = false;
+  }
+#endif
   if (accepted && previous != requested) {
     const bool stopping = previous == REC_WRITE_TO_FLASH;
     rec_cmd_type_e command = REC_CMD_STOP;

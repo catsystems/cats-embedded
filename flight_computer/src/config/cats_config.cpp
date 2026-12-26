@@ -3,6 +3,9 @@
 /// SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "config/cats_config.hpp"
+#ifdef CATS_REPLAY
+#include "profile.hpp"
+#endif
 
 #include "flash/lfs_custom.hpp"
 #include "lfs.h"
@@ -81,6 +84,21 @@ void cc_defaults(bool use_default_outputs, bool set_by_user) {
 /** persistence functions **/
 
 bool cc_load() {
+#ifdef CATS_REPLAY
+  // A bench boot must never provision storage or repair the saved settings.
+  if (lfs_file_open(&lfs, &config_file, "config", LFS_O_RDONLY) != 0) return false;
+  const bool read =
+      lfs_file_size(&lfs, &config_file) == sizeof(global_cats_config) &&
+      lfs_file_read(&lfs, &config_file, &global_cats_config, sizeof(global_cats_config)) == sizeof(global_cats_config);
+  if (lfs_file_close(&lfs, &config_file) != 0 || !read || global_cats_config.config_version != CONFIG_VERSION ||
+      global_cats_config.rec_speed_idx >= NUM_REC_SPEEDS) {
+    add_error(CATS_ERR_NON_USER_CFG);
+    return false;
+  }
+  cc_defaults(true, true);
+  bench_profile::apply(global_cats_config);
+  return global_cats_config.rec_speed_idx < NUM_REC_SPEEDS;
+#else
   bool ret = true;
   ret &= lfs_file_open(&lfs, &config_file, "config", LFS_O_RDONLY | LFS_O_CREAT) >= 0;
   ret &=
@@ -101,6 +119,7 @@ bool cc_load() {
   }
 
   return ret;
+#endif
 }
 
 bool cc_format_save() {
@@ -109,6 +128,9 @@ bool cc_format_save() {
 }
 
 bool cc_save() {
+#ifdef CATS_REPLAY
+  return false;
+#else
   lfs_file_open(&lfs, &config_file, "config", LFS_O_WRONLY | LFS_O_CREAT);
   lfs_file_rewind(&lfs, &config_file);
   /* Config saving is successful if the entire global_cats_config struct is written. */
@@ -119,6 +141,7 @@ bool cc_save() {
     log_error("Error while saving configuration file!");
   }
   return ret;
+#endif
 }
 
 /**
@@ -133,7 +156,12 @@ uint16_t cc_get_num_actions(cats_event_e event) {
     return 0;
   }
   // Count the number of entries
+#if defined(CATS_REPLAY) || defined(CATS_NATIVE)
+  // A full eight-action profile has no terminator.
+  while (i < std::size(global_cats_config.action_array[event]) && global_cats_config.action_array[event][i] != 0) {
+#else
   while ((global_cats_config.action_array[event][i] != 0) && (i < 16)) {
+#endif
     i += 2;
   }
   nr_actions = i / 2;

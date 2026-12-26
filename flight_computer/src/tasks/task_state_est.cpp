@@ -2,8 +2,11 @@
 ///
 /// SPDX-License-Identifier: GPL-3.0-or-later
 
-#include "tasks/task_state_est.hpp"
+#ifdef CATS_REPLAY
+#include "bench.hpp"
+#endif
 #include "config/globals.hpp"
+#include "tasks/task_state_est.hpp"
 #include "util/task_util.hpp"
 #include "util/trace_hooks.h"
 
@@ -57,6 +60,9 @@ estimation_output_t StateEstimation::GetEstimationOutput() const noexcept {
   uint32_t tick_count = osKernelGetTickCount();
   constexpr uint32_t tick_update = sysGetTickFreq() / CONTROL_SAMPLING_FREQ;
   while (true) {
+#ifdef CATS_REPLAY
+    bench_check_end();
+#endif
     /* update fsm enum */
     bool fsm_updated = GetNewFsmEnum();
 
