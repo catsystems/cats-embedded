@@ -5,6 +5,7 @@
 #include <atomic>
 #include <cstdarg>
 #include <cstdio>
+#include <cstring>
 
 #include "cmsis_os.h"
 #include "config/globals.hpp"
@@ -13,20 +14,18 @@
 #include "tasks/task_recorder.hpp"
 #include "util/log.h"
 
-/** Private Constants **/
-
-constexpr uint16_t REC_BUFFER_LEN = 256;
-
-/** Private Function Declarations **/
-
 namespace {
 
+constexpr uint16_t kWriteSize = 256;
+constexpr uint16_t kSyncInterval = 8192;
+
+constexpr int kCreateNew = static_cast<unsigned>(LFS_O_WRONLY) | LFS_O_CREAT | LFS_O_EXCL;
+
+// Shared between the recorder and nonblocking status checks.
+// NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables)
 std::atomic_bool recorder_closing{false};
 
 constexpr uint_fast8_t get_rec_elem_size(const rec_elem_t *rec_elem);
-inline void write_value(const rec_elem_t *rec_elem, uint8_t *rec_buffer, uint16_t *rec_buffer_idx,
-                        uint_fast8_t *rec_elem_size);
-
 void create_stats_and_cfg_log();
 
 bool check_io(int32_t result, int32_t expected = 0) {
@@ -53,7 +52,7 @@ bool start_recording(lfs_file_t *file) {
   flight_counter = next;
   char filename[MAX_FILENAME_SIZE]{};
   snprintf(filename, sizeof(filename), "flights/flight_%05lu", flight_counter);
-  return check_io(lfs_file_open(&lfs, file, filename, LFS_O_WRONLY | LFS_O_CREAT | LFS_O_EXCL));
+  return check_io(lfs_file_open(&lfs, file, filename, kCreateNew));
 }
 
 void fill_queue() {
@@ -67,13 +66,69 @@ void fill_queue() {
   }
 }
 
+void write_flight() {
+  lfs_file_t file{};
+  const bool opened = start_recording(&file);
+  constexpr auto header_size = sizeof(code_version);
+  bool healthy = opened && check_io(lfs_file_write(&lfs, &file, code_version, header_size), header_size);
+
+  // Finish the current record before flushing. LittleFS handles page boundaries.
+  uint8_t buffer[kWriteSize + sizeof(rec_elem_t)];
+  uint16_t used = 0;
+  uint16_t since_sync = 0;
+  rec_elem_t sample{};
+  // A completely full queue cannot take the stop marker. In that case drain
+  // at most one queue capacity, even if preflight data keeps arriving.
+  uint32_t remaining = REC_QUEUE_SIZE;
+  while (remaining > 0) {
+    const bool stopping = recorder_closing.load();
+    if (osMessageQueueGet(rec_queue, &sample, nullptr, stopping ? 0U : 100U) != osOK) {
+      if (stopping) {
+        break;
+      }
+      continue;
+    }
+    if (sample.rec_type == REC_STOP_MARKER) {
+      break;
+    }
+    if (stopping) {
+      --remaining;
+    }
+    if (!healthy) {
+      // Release queued records without retrying a failed file from the flight loop.
+      continue;
+    }
+
+    const auto size = get_rec_elem_size(&sample);
+    memcpy(buffer + used, &sample, size);
+    used += size;
+    since_sync += size;
+    if (used >= kWriteSize || since_sync >= kSyncInterval) {
+      healthy = check_io(lfs_file_write(&lfs, &file, buffer, used), used);
+      used = 0;
+    }
+    if (healthy && since_sync >= kSyncInterval) {
+      healthy = check_io(lfs_file_sync(&lfs, &file));
+      since_sync = 0;
+    }
+  }
+
+  if (healthy && used > 0) {
+    healthy = check_io(lfs_file_write(&lfs, &file, buffer, used), used);
+  }
+  if (healthy) {
+    healthy = check_io(lfs_file_sync(&lfs, &file));
+  }
+  if (opened && check_io(lfs_file_close(&lfs, &file)) && healthy) {
+    create_stats_and_cfg_log();
+  }
+}
+
 }  // namespace
 
 /** Exported Function Definitions **/
 
-bool recorder_busy() {
-  return global_recorder_status == REC_WRITE_TO_FLASH || recorder_closing.load();
-}
+bool recorder_busy() { return global_recorder_status == REC_WRITE_TO_FLASH || recorder_closing.load(); }
 
 bool set_recorder_state(int16_t state) {
   if (state < REC_OFF || state > REC_WRITE_TO_FLASH || !storage_ready() || !flight_mode_active) {
@@ -121,19 +176,8 @@ bool set_recorder_state(int16_t state) {
 
 namespace task {
 
-// NOLINTNEXTLINE(readability-convert-member-functions-to-static,readability-function-cognitive-complexity)
+// NOLINTNEXTLINE(readability-convert-member-functions-to-static)
 [[noreturn]] void Recorder::Run() noexcept {
-  uint8_t rec_buffer[REC_BUFFER_LEN] = {};
-
-  uint16_t rec_buffer_idx = 0;
-  uint_fast8_t curr_log_elem_size = 0;
-
-  log_debug("Recorder Task Started...\n");
-
-  lfs_file_t current_flight_file;
-  bool opened = false;
-  bool healthy = false;
-
   while (true) {
     rec_cmd_type_e curr_rec_cmd = REC_CMD_INVALID;
     if (osMessageQueueGet(rec_cmd_queue, &curr_rec_cmd, nullptr, osWaitForever) != osOK) {
@@ -152,75 +196,10 @@ namespace task {
         osMessageQueueReset(rec_queue);
         recorder_closing = false;
         break;
-      case REC_CMD_WRITE: {
-        opened = start_recording(&current_flight_file);
-        const auto header_size = static_cast<lfs_size_t>(strlen(code_version) + 1);
-        healthy = opened &&
-                  check_io(lfs_file_write(&lfs, &current_flight_file, code_version, header_size), header_size);
-        rec_elem_t curr_log_elem{};
-        uint32_t sync_counter = 0;
-        if (healthy) {
-          log_info("Started writing to flash");
-        }
-        bool draining = false;
-        uint32_t remaining = 0;
-        while (true) {
-          // A full queue can prevent insertion of the delimiter. In that case bound the
-          // drain so incoming preflight data cannot keep the old file open indefinitely.
-          if (!draining && osMessageQueueGetCount(rec_cmd_queue) > 0) {
-            remaining = osMessageQueueGetCount(rec_queue);
-            draining = true;
-          }
-          if (draining && remaining == 0) {
-            break;
-          }
-
-          const auto status = osMessageQueueGet(rec_queue, &curr_log_elem, nullptr, draining ? 0U : 100U);
-          if (status == osOK) {
-            if (curr_log_elem.rec_type == REC_STOP_MARKER) {
-              break;
-            }
-            if (draining) {
-              --remaining;
-            }
-            if (!healthy) {
-              // Keep draining to the marker, without touching an invalid or failed file.
-              continue;
-            }
-            write_value(&curr_log_elem, rec_buffer, &rec_buffer_idx, &curr_log_elem_size);
-            if (rec_buffer_idx < REC_BUFFER_LEN) {
-              continue;
-            }
-
-            healthy = check_io(lfs_file_write(&lfs, &current_flight_file, rec_buffer, REC_BUFFER_LEN), REC_BUFFER_LEN);
-            if (healthy && (++sync_counter % 32) == 0) {
-              healthy = check_io(lfs_file_sync(&lfs, &current_flight_file));
-            }
-            // Carry the rest of a split record into the next page.
-            rec_buffer_idx -= REC_BUFFER_LEN;
-            if (rec_buffer_idx > 0) {
-              // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
-              memcpy(rec_buffer, reinterpret_cast<uint8_t *>(&curr_log_elem) + curr_log_elem_size - rec_buffer_idx,
-                     rec_buffer_idx);
-            }
-          } else if (draining) {
-            break;
-          }
-        }
-
-        if (healthy && rec_buffer_idx > 0) {
-          healthy = check_io(lfs_file_write(&lfs, &current_flight_file, rec_buffer, rec_buffer_idx), rec_buffer_idx);
-        }
-        if (healthy) {
-          healthy = check_io(lfs_file_sync(&lfs, &current_flight_file));
-        }
-      } break;
+      case REC_CMD_WRITE:
+        write_flight();
+        break;
       case REC_CMD_WRITE_STOP: {
-        if (opened && check_io(lfs_file_close(&lfs, &current_flight_file)) && healthy) {
-          create_stats_and_cfg_log();
-        }
-        opened = false;
-        rec_buffer_idx = 0;
         const bool refill = global_recorder_status == REC_FILL_QUEUE;
         if (!refill) {
           osMessageQueueReset(rec_queue);
@@ -284,22 +263,11 @@ constexpr uint_fast8_t get_rec_elem_size(const rec_elem_t *const rec_elem) {
   return rec_elem_size;
 }
 
-inline void write_value(const rec_elem_t *const rec_elem, uint8_t *const rec_buffer, uint16_t *rec_buffer_idx,
-                        uint_fast8_t *const rec_elem_size) {
-  *rec_elem_size = get_rec_elem_size(rec_elem);
-  if (*rec_buffer_idx + *rec_elem_size > REC_BUFFER_LEN) {
-    memcpy(&(rec_buffer[*rec_buffer_idx]), rec_elem, (REC_BUFFER_LEN - *rec_buffer_idx));
-  } else {
-    memcpy(&(rec_buffer[*rec_buffer_idx]), rec_elem, *rec_elem_size);
-  }
-  *rec_buffer_idx += *rec_elem_size;
-}
-
 void create_cfg_file() {
   lfs_file_t file;
   char filename[MAX_FILENAME_SIZE]{};
   snprintf(filename, sizeof(filename), "configs/flight_%05lu.cfg", flight_counter);
-  if (!check_io(lfs_file_open(&lfs, &file, filename, LFS_O_WRONLY | LFS_O_CREAT | LFS_O_EXCL))) {
+  if (!check_io(lfs_file_open(&lfs, &file, filename, kCreateNew))) {
     return;
   }
   const auto &config = global_flight_stats.config;
@@ -318,8 +286,7 @@ void create_stats_file() {
     add_error(CATS_ERR_STORAGE);
     return;
   }
-  constexpr int flags = LFS_O_WRONLY | LFS_O_CREAT | LFS_O_EXCL;
-  if (!check_io(lfs_file_open(&lfs, &current_stats_file, current_stats_filename, flags))) {
+  if (!check_io(lfs_file_open(&lfs, &current_stats_file, current_stats_filename, kCreateNew))) {
     vPortFree(string_buf);
     return;
   }

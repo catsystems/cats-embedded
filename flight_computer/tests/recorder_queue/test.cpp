@@ -31,13 +31,16 @@ bool reject = false;
 bool failed = false;
 unsigned reads = 0;
 unsigned sidecars = 0;
+unsigned rejected = 0;
+unsigned log_calls = 0;
+size_t synced = 0;
 lfs_file_t* flight_file = nullptr;
 lfs_file_t* active_file = nullptr;
 
 void enqueue(uint32_t ts, bool save = true) {
   assert(samples.size() < REC_QUEUE_SIZE);
   rec_elem_t sample{.ts = ts, .rec_type = GNSS_INFO, .u = {.gnss_info = {1.5F, -3.0F, static_cast<uint8_t>(ts)}}};
-  samples.push_back(sample);
+  record(ts, GNSS_INFO, &sample.u.gnss_info);
   if (save) {
     const auto* bytes = reinterpret_cast<const uint8_t*>(&sample);
     expected.insert(expected.end(), bytes, bytes + 17);
@@ -45,25 +48,29 @@ void enqueue(uint32_t ts, bool save = true) {
 }
 
 void stop() {
-  const bool refill = scenario == "backlog";
+  const bool refill = scenario == "backlog" || scenario == "full";
   reject = true;
   const auto before = samples.size();
   assert(!set_recorder_state(REC_OFF) && samples.size() == before && recorder_busy());
   reject = false;
   assert(set_recorder_state(refill ? REC_FILL_QUEUE : REC_OFF));
   assert(recorder_busy() && !set_recorder_state(REC_WRITE_TO_FLASH));
-  if (refill) {
+  if (scenario == "backlog") {
     enqueue(9999, false);  // A new preflight sample follows the end marker.
   }
 }
 
 [[noreturn]] void finish() {
   assert(!active_file && !recorder_busy() && !locked);
-  const bool normal = scenario == "prefill" || scenario == "backlog" || scenario == "split" ||
-                      scenario == "timeout" || scenario == "empty" || scenario == "full";
+  const bool normal = scenario == "prefill" || scenario == "backlog" || scenario == "split" || scenario == "timeout" ||
+                      scenario == "empty" || scenario == "full";
   assert(failed != normal);
   if (normal) {
     assert(timed_out == (scenario == "timeout") && written == expected && sidecars == 2);
+    assert(rejected == (scenario == "full" ? 100U : 0U));
+  } else if (scenario == "after_sync") {
+    assert(!sidecars && synced == written.size() && synced >= sizeof(code_version) + 8192);
+    assert(std::equal(written.begin(), written.end(), expected.begin()));
   } else if (scenario == "stats" || scenario == "config") {
     assert(sidecars == 2);
   } else {
@@ -81,12 +88,11 @@ osMessageQueueId_t rec_queue = &samples;
 osMessageQueueId_t rec_cmd_queue = &commands;
 volatile recorder_status_e global_recorder_status = REC_OFF;
 cats_config_t global_cats_config{};
-flight_stats_t global_flight_stats{};
 lfs_t lfs{};
 lfs_file_t fc_file{};
 uint32_t flight_counter = 0;
 
-void log_raw(const char*, ...) {}
+void log_raw(const char*, ...) { ++log_calls; }
 bool storage_ready() { return true; }
 void add_error(cats_error_e e) {
   assert(!failed && e == (scenario == "nospace" ? CATS_ERR_LOG_FULL : CATS_ERR_STORAGE));
@@ -103,7 +109,7 @@ int32_t osKernelUnlock() {
   return 1;
 }
 osStatus_t osDelay(uint32_t) {
-  assert(scenario == "backlog");
+  assert(scenario == "backlog" || scenario == "full");
   finish();
 }
 osStatus_t osMessageQueueReset(osMessageQueueId_t queue) {
@@ -112,17 +118,21 @@ osStatus_t osMessageQueueReset(osMessageQueueId_t queue) {
   return osOK;
 }
 osStatus_t osMessageQueuePut(osMessageQueueId_t queue, const void* data, uint8_t, uint32_t wait) {
-  assert(locked && !wait);
+  assert(!wait);
   if (queue == rec_cmd_queue) {
+    assert(locked);
     if (reject) {
       return osErrorResource;
     }
     commands.push_back(*static_cast<const rec_cmd_type_e*>(data));
   } else {
+    const auto& sample = *static_cast<const rec_elem_t*>(data);
+    assert(locked == (sample.rec_type == REC_STOP_MARKER));
     if (samples.size() == REC_QUEUE_SIZE) {
+      if (!locked) ++rejected;
       return osErrorResource;
     }
-    samples.push_back(*static_cast<const rec_elem_t*>(data));
+    samples.push_back(sample);
   }
   return osOK;
 }
@@ -162,7 +172,7 @@ osStatus_t osMessageQueueGet(osMessageQueueId_t queue, void* out, uint8_t*, uint
   }
   *static_cast<rec_elem_t*>(out) = samples.front();
   samples.pop_front();
-  if (scenario == "full") {
+  if (scenario == "full" && recorder_busy()) {
     enqueue(9999, false);  // No marker fit. New samples keep arriving during the bounded drain.
   }
   return osOK;
@@ -193,14 +203,19 @@ int lfs_file_open(lfs_t*, lfs_file_t* file, const char* name, int flags) {
 
 int lfs_file_sync(lfs_t*, lfs_file_t* file) {
   assert(!failed && file == active_file);
+  // Each successful checkpoint must end on a full 17-byte GNSS record.
+  assert((written.size() - sizeof(code_version)) % 17 == 0);
+  assert(written.size() - synced <= 8192 + 16 + sizeof(code_version));
+  synced = written.size();
   return scenario == "sync" ? LFS_ERR_IO : 0;
 }
 
 lfs_ssize_t lfs_file_write(lfs_t*, lfs_file_t* file, const void* data, lfs_size_t size) {
   assert(file == active_file);
   if (file == flight_file) {
-    assert(!failed && size > 0 && size <= 256);
-    if ((scenario == "header" && written.empty()) || (scenario == "page" && size == 256)) {
+    assert(!failed && size > 0 && size < 256 + sizeof(rec_elem_t));
+    if ((scenario == "header" && written.empty()) || (scenario == "page" && size >= 256) ||
+        (scenario == "after_sync" && synced != 0)) {
       return LFS_ERR_IO;
     }
     if (scenario == "tail" && !written.empty() && size < 256) {
@@ -234,6 +249,7 @@ int lfs_file_close(lfs_t*, lfs_file_t* file) {
 int main(int argc, char** argv) {
   assert(argc == 2);
   scenario = argv[1];
+  global_cats_config.rec_mask = UINT32_MAX;
   expected.insert(expected.end(), code_version, code_version + sizeof(code_version));
   if (scenario == "prefill") {
     assert(set_recorder_state(REC_FILL_QUEUE));
@@ -242,12 +258,17 @@ int main(int argc, char** argv) {
     }
   } else {
     assert(set_recorder_state(REC_WRITE_TO_FLASH));
-    const unsigned count = scenario == "empty"     ? 0
-                           : scenario == "full"    ? REC_QUEUE_SIZE
-                           : scenario == "backlog" ? 900
-                                                   : 16;
+    const unsigned count = scenario == "empty"                                 ? 0
+                           : scenario == "full"                                ? REC_QUEUE_SIZE
+                           : scenario == "backlog" || scenario == "after_sync" ? 900
+                                                                               : 17;
     for (unsigned i = 1; i <= count; ++i) {
       enqueue(i);
+    }
+    if (scenario == "full") {
+      const gnss_position_t extra{};
+      for (int i = 0; i < 100; ++i) record(9999, GNSS_INFO, &extra);
+      assert(log_calls == 0);
     }
   }
   task::Recorder{}.Run();

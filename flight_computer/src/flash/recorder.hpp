@@ -99,7 +99,7 @@ struct rec_elem_t {
   rec_elem_u u;
 };
 
-static_assert(sizeof(rec_elem_t) * REC_QUEUE_SIZE <= 30 * 1024, "Review the recorder queue's FreeRTOS heap budget");
+static_assert(sizeof(rec_elem_t) * REC_QUEUE_SIZE <= 30UL * 1024, "Review the recorder queue's FreeRTOS heap budget");
 
 /* Flight Statistics */
 
