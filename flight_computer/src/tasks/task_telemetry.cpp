@@ -103,7 +103,7 @@ void Telemetry::ParseRxMessage(packed_rx_msg_t* rx_payload) noexcept {
   }
 
   // Only a neutral command can arm a new session.
-  if (rx_payload->event != 0 && rx_payload->enable_testing_telemetry && !m_testing_armed) {
+  if (rx_payload->event != 0 && rx_payload->enable_testing_telemetry != 0 && !m_testing_armed) {
     return;
   }
 
@@ -111,7 +111,7 @@ void Telemetry::ParseRxMessage(packed_rx_msg_t* rx_payload) noexcept {
   m_testing_timeout = osKernelGetTickCount();
 
   /* If the testing is armed, arm pyros */
-  if (rx_payload->enable_testing_telemetry) {
+  if (rx_payload->enable_testing_telemetry != 0) {
     HAL_GPIO_WritePin(PYRO_EN_GPIO_Port, PYRO_EN_Pin, GPIO_PIN_SET);
     m_testing_armed = true;
   } else {

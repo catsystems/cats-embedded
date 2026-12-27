@@ -69,7 +69,8 @@ void write_flight() {
   lfs_file_t file{};
   const bool opened = start_recording(&file);
   constexpr uint32_t header_size = strlen(code_version) + 1;
-  bool healthy = opened && check_io(lfs_file_write(&lfs, &file, code_version, header_size), header_size);
+  bool healthy =
+      opened && check_io(lfs_file_write(&lfs, &file, code_version, header_size), static_cast<int32_t>(header_size));
 
   // Finish the current record before flushing. LittleFS handles page boundaries.
   uint8_t buffer[kWriteSize + sizeof(rec_elem_t)];
