@@ -10,7 +10,6 @@
 
 #include <cstdint>
 #include <cstring>
-#include <vector>
 
 namespace sensor {
 
@@ -37,11 +36,11 @@ class Lsm6dso32 {
 
     // Configure Accelerometer
     temp = static_cast<uint8_t>(ImuOdr::kOdr104Hz) | static_cast<uint8_t>(AccelerometerFs::kFs32G);
-    WriteRegister(static_cast<uint8_t>(Register::kCtrl1Xl), &temp, 1U);
+    WriteRegister(static_cast<uint8_t>(Register::kCtrl1Xl), temp);
 
     // Configure Gyroscope
     temp = static_cast<uint8_t>(ImuOdr::kOdr104Hz) | static_cast<uint8_t>(GyroscopeFs::kFs2000Dps);
-    WriteRegister(static_cast<uint8_t>(Register::kCtrl2G), &temp, 1U);
+    WriteRegister(static_cast<uint8_t>(Register::kCtrl2G), temp);
 
     return true;
   }
@@ -85,21 +84,11 @@ class Lsm6dso32 {
     m_cs.SetHigh();
   }
 
-  /** Write to a data register of the IMU
-   *
-   * @param reg register to write
-   * @param data data to write
-   * @param length length of write data
-   */
-  void WriteRegister(const uint8_t reg, const uint8_t* data, const size_t length) {
-    // Concatenate the register and the data
-    // NOLINTNEXTLINE(cppcoreguidelines-init-variables) linter is confused
-    std::vector<uint8_t> concatenated{};
-    concatenated.push_back(reg);
-    concatenated.insert(concatenated.end(), data, data + length);
-    // Transfer the data
+  /** Write one register and its value in a single SPI transaction. */
+  void WriteRegister(const uint8_t reg, const uint8_t value) {
+    uint8_t command[]{reg, value};
     m_cs.SetLow();
-    m_spi.Transfer(concatenated.data(), length + 1U);
+    m_spi.Transfer(command, sizeof(command));
     m_cs.SetHigh();
   }
 
