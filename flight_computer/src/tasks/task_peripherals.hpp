@@ -13,7 +13,7 @@ extern const uint32_t EVENT_QUEUE_SIZE;
 
 namespace task {
 
-class Peripherals final : public Task<Peripherals, 256> {
+class Peripherals final : public Task<Peripherals, 384> {
   [[noreturn]] void Run() noexcept override;
 };
 

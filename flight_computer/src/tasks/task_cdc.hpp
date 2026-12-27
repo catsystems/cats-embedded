@@ -8,7 +8,7 @@
 
 namespace task {
 
-class Cdc final : public Task<Cdc, 256> {
+class Cdc final : public Task<Cdc, 384> {
   [[noreturn]] void Run() noexcept override;
 };
 

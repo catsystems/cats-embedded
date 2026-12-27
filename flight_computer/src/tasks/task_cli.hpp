@@ -8,7 +8,7 @@
 
 namespace task {
 
-class Cli final : public Task<Cli, 512> {
+class Cli final : public Task<Cli, 896> {
   [[noreturn]] void Run() noexcept override;
 };
 
