@@ -65,7 +65,7 @@ class Telemetry final : public Task<Telemetry, 1024> {
   void PackTxMessage(uint32_t ts, gnss_data_t* gnss, packed_tx_msg_t* tx_payload,
                      estimation_output_t estimation_data) const noexcept;
   void ParseRxMessage(packed_rx_msg_t* rx_payload) noexcept;
-  bool Parse(uint8_t op_code, const uint8_t* buffer, uint32_t length, gnss_data_t* gnss) noexcept;
+  bool Parse(uint8_t op_code, const uint8_t* buffer, uint32_t length, gnss_data_t* gnss, uint32_t received_ms) noexcept;
   static void SendLinkPhrase(uint32_t length) noexcept;
   static void SendSettings(uint8_t command, uint8_t value) noexcept;
   static void SendEnable() noexcept;

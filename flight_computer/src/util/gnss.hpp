@@ -20,6 +20,12 @@ struct gnss_position_t {
 } __attribute__((packed));
 
 struct gnss_data_t {
-  gnss_position_t position;
-  gnss_time_t time;
+  gnss_position_t position{};
+  gnss_time_t time{};
+  // Local UART arrival times. Only the position and UTC above go into the flight log.
+  uint32_t position_received_ms{};
+  uint32_t time_received_ms{};
+  uint32_t resync_second = UINT32_MAX;
+  bool time_seen{};
+  bool time_current{};
 };

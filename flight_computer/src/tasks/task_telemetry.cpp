@@ -33,6 +33,53 @@ constexpr uint8_t INDEX_LEN = 1;
 constexpr uint8_t TELE_MAX_POWER = 30;
 static constexpr uint32_t kDefaultPaGain = 34;
 
+namespace {
+constexpr uint32_t kGnssTimeoutMs = 2000;
+// A full frame takes less than 2 ms at 115200 baud. Discard fragments across longer pauses.
+constexpr uint32_t kFrameGapMs = 20;
+
+uint32_t SecondsOfDay(gnss_time_t utc) noexcept { return utc.hour * 3600U + utc.min * 60U + utc.sec; }
+
+void UpdateUtc(gnss_data_t& gnss, gnss_time_t utc, uint32_t received_ms) noexcept {
+  // The radio sends whole seconds separately from the faster position stream.
+  constexpr uint32_t kDay = 86400;
+  if (gnss.time_seen) {
+    const uint32_t second = SecondsOfDay(utc);
+    const uint32_t delta = (second + kDay - SecondsOfDay(gnss.time)) % kDay;
+    if (delta == 0) {
+      return;
+    }
+    // Accept midnight rollover. A backward clock correction needs two consecutive seconds after expiry.
+    if (delta >= kDay / 2) {
+      if (gnss.time_current && received_ms - gnss.time_received_ms < kGnssTimeoutMs) {
+        return;
+      }
+      if (second != gnss.resync_second) {
+        gnss.resync_second = (second + 1) % kDay;
+        return;
+      }
+    }
+  }
+  gnss.resync_second = UINT32_MAX;
+  gnss.time = utc;
+  gnss.time_received_ms = received_ms;
+  gnss.time_seen = true;
+  gnss.time_current = true;
+  log_info("[GNSS time]: %02hu:%02hu:%02hu UTC", utc.hour, utc.min, utc.sec);
+}
+
+void ExpireGnss(gnss_data_t& gnss, uint32_t now_ms) noexcept {
+  if (now_ms - gnss.time_received_ms >= kGnssTimeoutMs) {
+    gnss.time_current = false;
+  }
+  // Clear the fix permanently so neither a new UTC nor tick rollover can revive it.
+  if (!gnss.time_current || now_ms - gnss.position_received_ms >= kGnssTimeoutMs) {
+    gnss.position.lat = 0.F;
+    gnss.position.lon = 0.F;
+  }
+}
+}  // namespace
+
 void Telemetry::PackTxMessage(uint32_t ts, gnss_data_t* gnss, packed_tx_msg_t* tx_payload,
                               estimation_output_t estimation_data) const noexcept {
   static_assert(sizeof(packed_tx_msg_t) == 15);
@@ -183,6 +230,7 @@ void Telemetry::ParseRxMessage(packed_rx_msg_t* rx_payload) noexcept {
   uint32_t uart_index = 0;
   state_e state = STATE_OP;
   bool valid_op = false;
+  uint32_t last_byte_ms = 0;
 
   gnss_data_t gnss_data = {};
   bool gnss_position_received = false;
@@ -206,23 +254,22 @@ void Telemetry::ParseRxMessage(packed_rx_msg_t* rx_payload) noexcept {
       }
     }
 
-    PackTxMessage(tick_count, &gnss_data, &tx_payload, estimation_output);
-
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
-    SendTxPayload(reinterpret_cast<uint8_t*>(&tx_payload), sizeof(packed_tx_msg_t));
-
     // Discard a partial frame if reception was interrupted. Never splice bytes across a gap.
     while (true) {
       uint8_t ch{0};
-      const auto result = telemetry_uart::ReadByte(ch);
+      uint32_t received_ms{};
+      const auto result = telemetry_uart::ReadByte(ch, received_ms);
       if (result == telemetry_uart::ReadResult::kEmpty) {
         break;
       }
-      if (result == telemetry_uart::ReadResult::kGap) {
+      if (result == telemetry_uart::ReadResult::kGap || received_ms - last_byte_ms > kFrameGapMs) {
         uart_index = 0;
         state = STATE_OP;
+      }
+      if (result == telemetry_uart::ReadResult::kGap) {
         continue;
       }
+      last_byte_ms = received_ms;
       switch (state) {
         case STATE_OP:
           valid_op = CheckValidOpCode(ch);
@@ -260,7 +307,8 @@ void Telemetry::ParseRxMessage(packed_rx_msg_t* rx_payload) noexcept {
               record(tick_count, GNSS_INFO, &gnss_data.position);
               gnss_position_received = false;
             }
-            gnss_position_received |= Parse(uart_buffer[INDEX_OP], &uart_buffer[2], uart_buffer[INDEX_LEN], &gnss_data);
+            gnss_position_received |=
+                Parse(uart_buffer[INDEX_OP], &uart_buffer[2], uart_buffer[INDEX_LEN], &gnss_data, received_ms);
           }
           uart_index = 0;
           state = STATE_OP;
@@ -276,13 +324,19 @@ void Telemetry::ParseRxMessage(packed_rx_msg_t* rx_payload) noexcept {
       gnss_position_received = false;
     }
 
+    // Drain RX before checking freshness so an update already in the FIFO counts on this send.
+    ExpireGnss(gnss_data, HAL_GetTick());
+    PackTxMessage(tick_count, &gnss_data, &tx_payload, estimation_output);
+
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
+    SendTxPayload(reinterpret_cast<uint8_t*>(&tx_payload), sizeof(packed_tx_msg_t));
+
     /* Log GNSS time when changing to THRUSTING. */
     if (fsm_updated && (m_fsm_enum == THRUSTING)) {
-      /* Time will be 0 if it was never received. */
-      /* TODO: Keep track of the last timestamp when the GNSS time was received and add the difference between that and
-       * current one to the GNSS time. This should be done when the date information is also sent via UART. */
-      log_info("Logging GNSS Time: %02hu:%02hu:%02hu UTC", gnss_data.time.hour, gnss_data.time.min, gnss_data.time.sec);
-      global_flight_stats.liftoff_time = gnss_data.time;
+      /* The log uses zero for unavailable UTC. */
+      const auto utc = gnss_data.time_current ? gnss_data.time : gnss_time_t{};
+      log_info("Logging GNSS Time: %02hu:%02hu:%02hu UTC", utc.hour, utc.min, utc.sec);
+      global_flight_stats.liftoff_time = utc;
     }
 
     /* Go to high power mode if adaptive power is enabled */
@@ -327,9 +381,11 @@ bool Telemetry::CheckValidOpCode(uint8_t op_code) noexcept {
  * @param buffer [in]
  * @param length [in]
  * @param gnss [out]
+ * @param received_ms [in] HAL tick when the frame's CRC byte arrived.
  * @return true only if the frame contains a valid GNSS position.
  */
-bool Telemetry::Parse(uint8_t op_code, const uint8_t* buffer, uint32_t length, gnss_data_t* gnss) noexcept {
+bool Telemetry::Parse(uint8_t op_code, const uint8_t* buffer, uint32_t length, gnss_data_t* gnss,
+                      uint32_t received_ms) noexcept {
   if (length < 1 || length > 16) {
     return false;
   }
@@ -354,14 +410,14 @@ bool Telemetry::Parse(uint8_t op_code, const uint8_t* buffer, uint32_t length, g
     }
     gnss->position.lat = lat;
     gnss->position.lon = lon;
+    gnss->position_received_ms = received_ms;
     log_info("[GNSS location]: LAT: %f, LON: %f", (double)gnss->position.lat, (double)gnss->position.lon);
     return true;
   } else if (op_code == CMD_GNSS_INFO && length == 1) {
     gnss->position.sats = buffer[0];
     log_info("[GNSS info]: sats: %u", gnss->position.sats);
   } else if (op_code == CMD_GNSS_TIME && length == 3 && buffer[2] < 24 && buffer[1] < 60 && buffer[0] < 60) {
-    gnss->time = (gnss_time_t){.hour = buffer[2], .min = buffer[1], .sec = buffer[0]};
-    log_info("[GNSS time]: %02hu:%02hu:%02hu UTC", gnss->time.hour, gnss->time.min, gnss->time.sec);
+    UpdateUtc(*gnss, {.hour = buffer[2], .min = buffer[1], .sec = buffer[0]}, received_ms);
   } else if (op_code == CMD_TEMP_INFO && length == sizeof(m_amplifier_temperature)) {
     memcpy(&m_amplifier_temperature, buffer, sizeof(m_amplifier_temperature));
     if (m_amplifier_temperature > k_amplifier_hot_limit) {

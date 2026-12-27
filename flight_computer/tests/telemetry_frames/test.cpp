@@ -57,6 +57,15 @@ struct Buzzer {
 constexpr int CATS_ERR_TELEMETRY_HOT = 1;
 constexpr int TELEMETRY_SAMPLING_FREQ = 10;
 constexpr int sysGetTickFreq() { return 1000; }
+struct Cycle {
+  uint32_t ms;
+  bool expect_fix;
+  uint32_t queued_ms{};
+  std::vector<uint8_t> input{};
+};
+std::vector<Cycle> cycles{{0, false}};
+size_t cycle{}, offset{}, sent{};
+uint32_t HAL_GetTick() { return UINT32_MAX - 1000 + cycles[cycle].ms; }
 int battery_voltage_byte() { return 0; }
 int adc_get(int) { return 0; }
 uint32_t osKernelGetTickCount() { return 5300; }
@@ -72,25 +81,35 @@ void trigger_event(cats_event_e event, bool unique) {
 }
 std::vector<gnss_position_t> fixes;
 void record(uint32_t ts, int type, const void* value) {
-  assert(ts == 5300 && type == GNSS_INFO);
+  assert(ts == 5300 + 100 * cycle && type == GNSS_INFO);
   fixes.push_back(*static_cast<const gnss_position_t*>(value));
 }
 
 #include "tasks/task_telemetry.cpp"
 
-std::vector<uint8_t> stream;
 namespace task::telemetry_uart {
 void StartReceive() noexcept {}
-void Transmit(uint8_t*, uint16_t) noexcept {}
-ReadResult ReadByte(uint8_t& byte) noexcept {
-  static size_t pos = 0;
-  if (pos == stream.size()) return ReadResult::kEmpty;
-  byte = stream[pos++];
+void Transmit(uint8_t* bytes, uint16_t size) noexcept {
+  if (bytes[0] != CMD_TX) return;
+  ++sent;
+  assert(size == 18 && bytes[1] == 15 && crc8(bytes, 17) == bytes[17]);
+  // Two 22-bit coordinates follow the 2-byte UART header and the first 24 payload bits.
+  uint64_t coords{};
+  std::memcpy(&coords, bytes + 5, 6);
+  const uint64_t fix = cycles.size() > 1 ? 480000 | (10000ULL << 22) : (uint64_t(-30000) & 0x3fffff) << 22;
+  assert((coords & ((1ULL << 44) - 1)) == (cycles[cycle].expect_fix ? fix : 0));
+}
+ReadResult ReadByte(uint8_t& byte, uint32_t& received_ms) noexcept {
+  const auto& step = cycles[cycle];
+  if (offset == step.input.size()) return ReadResult::kEmpty;
+  byte = step.input[offset++];
+  received_ms = HAL_GetTick() - step.queued_ms;
   return ReadResult::kByte;
 }
 }  // namespace task::telemetry_uart
 
 void frame(uint8_t op, const void* data, uint8_t length) {
+  auto& stream = cycles.back().input;
   const auto start = stream.size();
   stream.push_back(op);
   stream.push_back(length);
@@ -99,8 +118,75 @@ void frame(uint8_t op, const void* data, uint8_t length) {
   stream.push_back(crc8(stream.data() + start, length + 2));
 }
 
+void gnss_cycles() {
+  // Exercise the real packet across HAL tick wrap.
+  const float fix[]{48, 1, 0}, missing[]{0, 0, 0}, bad[]{48, NAN, 0};
+  frame(CMD_GNSS_LOC, fix, 12);  // No UTC yet.
+  cycles.push_back({50, true, 50});
+  frame(CMD_GNSS_LOC, fix, 12);
+  frame(CMD_GNSS_TIME, "\x3b\x3b\x17", 3);  // 23:59:59, received at 0 ms.
+  cycles.push_back({1000, true});
+  frame(CMD_GNSS_TIME, "\0\0\0", 3);  // Midnight is valid.
+  frame(CMD_GNSS_INFO, "\x08", 1);
+  frame(CMD_GNSS_LOC, missing, 12);
+  frame(CMD_GNSS_LOC, bad, 12);
+  frame(CMD_GNSS_LOC, fix, 8);
+  frame(CMD_GNSS_LOC, fix, 12);
+  cycles.back().input.back() ^= 1;  // Bad CRC.
+  cycles.push_back({1999, true});
+  cycles.push_back({2000, false});  // UTC alone cannot keep the fix alive.
+  cycles.push_back({2100, true});
+  frame(CMD_GNSS_LOC, fix, 12);
+  frame(CMD_GNSS_TIME, "\0\0\0", 3);  // Duplicate.
+  cycles.push_back({2500, true});
+  frame(CMD_GNSS_TIME, "\x3b\x3b\x17", 3);  // Out of order.
+  frame(CMD_GNSS_LOC, fix, 12);
+  cycles.push_back({2999, true});
+  cycles.push_back({3000, false});  // Positions alone cannot keep UTC alive.
+  frame(CMD_GNSS_LOC, fix, 12);
+  frame(CMD_GNSS_TIME, "\0\0\0", 3);
+  cycles.push_back({3100, false});
+  frame(CMD_GNSS_TIME, "\x02\0\0", 3);
+  cycles.push_back({3200, true});  // The preceding UTC alone could not revive a suppressed fix.
+  frame(CMD_GNSS_LOC, fix, 12);
+  cycles.push_back({3300, true});
+  cycles.push_back({5500, false, 2100});  // A delayed read cannot make a queued fix fresh.
+  frame(CMD_GNSS_LOC, fix, 12);
+  frame(CMD_GNSS_TIME, "\x03\0\0", 3);
+  cycles.push_back({5600, false});
+  frame(CMD_GNSS_TIME, "\x02\0\0", 3);  // A delayed pair cannot refresh the last accepted second.
+  frame(CMD_GNSS_TIME, "\x03\0\0", 3);
+  frame(CMD_GNSS_LOC, fix, 12);
+  cycles.push_back({5700, false});
+  frame(CMD_GNSS_TIME, "\x05\x04\x17", 3);  // Clock correction to 23:04:05.
+  frame(CMD_GNSS_LOC, fix, 12);
+  cycles.push_back({6700, true});
+  frame(CMD_GNSS_TIME, "\x06\x04\x17", 3);
+  frame(CMD_GNSS_LOC, fix, 12);
+  cycles.push_back({8700, true, 20});  // A queued update counts even at the old deadline.
+  frame(CMD_GNSS_TIME, "\x08\x04\x17", 3);
+  frame(CMD_GNSS_LOC, fix, 12);
+  cycles.push_back({10680, false});
+  frame(CMD_GNSS_LOC, fix, 12);
+  const auto crc = cycles.back().input.back();
+  cycles.back().input.pop_back();
+  cycles.push_back({10780, false});  // A late CRC cannot complete a truncated frame.
+  cycles.back().input.push_back(crc);
+  frame(CMD_GNSS_TIME, "\x0a\x04\x17", 3);
+  cycles.push_back({10880, true});
+  frame(CMD_GNSS_LOC, fix, 12);
+}
+
 bool accept{};
 void osDelayUntil(uint32_t) {
+  assert(sent == cycle + 1);
+  if (cycles.size() > 1) {
+    assert(offset == cycles[cycle].input.size());
+    if (cycles[cycle].ms == 10680) assert(global_flight_stats.liftoff_time.hour == 0);
+    if (++cycle == cycles.size()) std::exit(0);
+    offset = 0;
+    return;
+  }
   // End the task after draining the entire stream in one service interval.
   assert(fixes.size() == 2 && fixes[0].lat == 48 && fixes[0].sats == 8);
   assert(fixes[1].lon == -3 && fixes[1].sats == 10);
@@ -113,6 +199,12 @@ void osDelayUntil(uint32_t) {
 
 int main(int, char** argv) {
   const std::string_view mode = argv[1];
+  if (mode == "gnss") {
+    gnss_cycles();
+    task::Buzzer buzzer;
+    task::Telemetry(nullptr, buzzer).Start();
+    return 1;
+  }
   global_cats_config.enable_testing_mode = mode != "flight";
   if (mode != "empty") std::strcpy(global_cats_config.telemetry_settings.test_phrase, "test");
   if (mode == "disabled") global_cats_config.telemetry_settings.enable_telemetry = false;
@@ -120,6 +212,7 @@ int main(int, char** argv) {
   accept = mode == "test";
 
   const float a[]{48, 1, 0}, b[]{0, -3, 0}, bad[]{NAN, 2, 0};
+  cycles.back().expect_fix = true;
   frame(CMD_GNSS_INFO, "\x07", 1);
   frame(CMD_GNSS_LOC, a, 12);
   frame(CMD_GNSS_INFO, "\x08", 1);

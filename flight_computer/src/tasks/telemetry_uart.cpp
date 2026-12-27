@@ -17,6 +17,8 @@ constexpr uint32_t kTxTimeoutMs = 4;
 uint8_t rx_byte;
 // GNSS and link messages can arrive together between 100 ms reads. Allow two 57-byte bursts.
 uint8_t buffer[128];
+// Timestamp each byte on arrival so queued GNSS frames do not gain a fresh timeout when drained.
+uint32_t arrival_ms[sizeof(buffer)];
 fifo_t fifo{.head = 0, .tail = 0, .used = 0, .size = sizeof(buffer), .buf = buffer, .mutex = false};
 bool receive_started = false;
 volatile bool rx_gap = false;
@@ -71,14 +73,16 @@ void Transmit(uint8_t* data, uint16_t size) noexcept {
   }
 }
 
-ReadResult ReadByte(uint8_t& byte) noexcept {
+ReadResult ReadByte(uint8_t& byte, uint32_t& received_ms) noexcept {
   const uint32_t mask = __get_PRIMASK();
   __disable_irq();
   ReadResult result = ReadResult::kEmpty;
+  const uint32_t slot = fifo.tail;
   if (rx_gap) {
     rx_gap = false;
     result = ReadResult::kGap;
   } else if (fifo_read_byte(&fifo, &byte)) {
+    received_ms = arrival_ms[slot];
     result = ReadResult::kByte;
   }
   __set_PRIMASK(mask);
@@ -88,9 +92,12 @@ ReadResult ReadByte(uint8_t& byte) noexcept {
 extern "C" void HAL_UART_RxCpltCallback(UART_HandleTypeDef* huart) {
   if (huart == &TELEMETRY_UART_HANDLE) {
     const uint8_t byte = rx_byte;
+    const uint32_t slot = fifo.head;
     // Never wait for FIFO space or retry a busy HAL lock in the interrupt handler.
     if (HAL_UART_Receive_IT(huart, &rx_byte, 1) != HAL_OK || !fifo_write_byte(&fifo, byte)) {
       MarkGap();
+    } else {
+      arrival_ms[slot] = HAL_GetTick();
     }
   }
 }
