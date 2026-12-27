@@ -65,7 +65,7 @@ void StartReceive() noexcept {
 void Transmit(uint8_t* data, uint16_t size) noexcept {
   const auto result = HAL_UART_Transmit(&TELEMETRY_UART_HANDLE, data, size, kTxTimeoutMs);
   // A TX timeout disables RX. Even a successful TX can race the one-byte rearm on HAL's shared lock.
-  // The periodic send also retries a failed rearm on the next 100 ms iteration.
+  // If RX fails to rearm, try again on the next send.
   if (receive_started && (result != HAL_OK || !Receiving())) {
     EnsureReceive();
   }

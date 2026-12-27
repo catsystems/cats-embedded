@@ -158,7 +158,7 @@ void Telemetry::ParseRxMessage(packed_rx_msg_t* rx_payload) noexcept {
   SendSettings(CMD_POWER_LEVEL, global_cats_config.telemetry_settings.power_level);
   osDelay(100);
 
-  /* if we are in the testing mode, set the receiver to bidirectional mode */
+  /* Use bidirectional mode only when test commands are allowed. */
   if (m_accept_test_commands) {
     SendSettings(CMD_MODE, BIDIRECTIONAL);
   } else {
@@ -327,7 +327,7 @@ bool Telemetry::CheckValidOpCode(uint8_t op_code) noexcept {
  * @param buffer [in]
  * @param length [in]
  * @param gnss [out]
- * @return
+ * @return true only if the frame contains a valid GNSS position.
  */
 bool Telemetry::Parse(uint8_t op_code, const uint8_t* buffer, uint32_t length, gnss_data_t* gnss) noexcept {
   if (length < 1 || length > 16) {

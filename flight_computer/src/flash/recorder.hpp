@@ -14,8 +14,8 @@
 
 /** Exported Defines **/
 
-// Keep the rolling history fixed. At ~506 records/s the remaining 1152 slots absorb
-// about 2.27 s of file setup, free-block scans and flash writes without blocking producers.
+// With 384 prelaunch records queued, a write stall fills the remaining 1152 slots
+// in about 2.28 s at 506 records/s. Producers never wait for space.
 inline constexpr uint16_t REC_QUEUE_PRE_THRUSTING_LIMIT = 384;
 inline constexpr uint16_t REC_QUEUE_SIZE = REC_QUEUE_PRE_THRUSTING_LIMIT + 1152;
 

@@ -31,7 +31,7 @@ class Telemetry final : public Task<Telemetry, 1024> {
     uint16_t voltage : 8;
     uint16_t pyro_continuity : 2;
     bool testing_on : 1;
-    // fill up to 16 bytes
+    // Pad the payload to 15 bytes before UART framing.
     uint8_t : 0;  // sent
     uint8_t d1;   // dummy
   } __attribute__((packed));
@@ -43,7 +43,7 @@ class Telemetry final : public Task<Telemetry, 1024> {
     uint32_t passcode;
     /* Event which needs to be triggered */
     uint8_t event;
-    /* If this bit is set to one, the flight computer arms itself for testing; only then can events be triggered */
+    /* Only 0 and 1 are valid. To arm, send 1 with event 0 (neutral). */
     uint8_t enable_testing_telemetry;
     uint32_t dummy1;
     uint32_t dummy2;

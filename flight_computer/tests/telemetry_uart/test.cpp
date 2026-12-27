@@ -1,3 +1,4 @@
+// Copyright (C) 2026 Control and Telemetry Systems GmbH
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Exercise the production transport and FIFO against the F4 HAL's observable state transitions.
 #include <cassert>

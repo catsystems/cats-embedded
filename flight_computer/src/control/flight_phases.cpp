@@ -117,7 +117,7 @@ static void check_coasting_phase(flight_fsm_t *fsm_state, estimation_output_t st
   }
 
   if (fsm_state->memory[0] > APOGEE_SAFETY_COUNTER) {
-    /* If the duration between thrusting and apogee is smaller than defined, go to touchdown */
+    /* If we confirm descent less than 1.5 s into coasting, go straight to touchdown. */
     if ((osKernelGetTickCount() - fsm_state->thrust_trigger_time) < MIN_TICK_COUNTS_BETWEEN_THRUSTING_APOGEE) {
       change_state_to(TOUCHDOWN, EV_TOUCHDOWN, fsm_state);
     } else {
