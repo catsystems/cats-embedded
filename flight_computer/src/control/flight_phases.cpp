@@ -6,6 +6,8 @@
 #include "config/cats_config.hpp"
 #include "tasks/task_peripherals.hpp"
 
+#include <cmath>
+
 static void check_calibrating_phase(flight_fsm_t *fsm_state, vf32_t acc_data, vf32_t gyro_data);
 static void check_ready_phase(flight_fsm_t *fsm_state, vf32_t acc_data, const control_settings_t *settings);
 static void check_thrusting_phase(flight_fsm_t *fsm_state, estimation_output_t state_data);
@@ -107,9 +109,11 @@ static void check_thrusting_phase(flight_fsm_t *fsm_state, estimation_output_t s
 }
 
 static void check_coasting_phase(flight_fsm_t *fsm_state, estimation_output_t state_data) {
-  /* When velocity is below 0, coasting concludes */
-  if (state_data.velocity < 0) {
+  /* Require consecutive negative velocity samples before declaring apogee. */
+  if (std::isfinite(state_data.velocity) && state_data.velocity < 0.0F) {
     fsm_state->memory[0]++;
+  } else {
+    fsm_state->memory[0] = 0;
   }
 
   if (fsm_state->memory[0] > APOGEE_SAFETY_COUNTER) {
