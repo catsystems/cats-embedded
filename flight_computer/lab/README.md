@@ -20,6 +20,12 @@ Read [bench isolation and recovery](isolation.md) before connecting hardware. Se
 
 The baseline can enter READY and request common enable even when sensor readings are missing or frozen. The [native preflight tests](tests/native/test.py) record these requests and check the error flags. A READY event alone does not establish sensor health.
 
+## Experimental estimator
+
+For a paired test, select **Bundled** and **Experimental estimator** in Observatory. Both builds use the same apogee check from the base firmware. It requires 31 consecutive finite negative velocity estimates during COASTING. The experimental build uses a three-layer pressure conversion through 32 km and starts the READY estimate at zero velocity. The filter gains stay the same. Evaluate the late tail as well as early events. Recorded state changes are firmware observations, so agreement alone cannot establish physical apogee.
+
+For a host build use `lab/native/build.sh --experimental-estimator /tmp/vega-experiment`. The opt-in flag is also available through the isolated `replay-estimator` PlatformIO environment. It is excluded from production and live tracing. See [the tests](tests/estimator/run.sh) for pressure boundaries, READY initialization and paired Seed 12 runs. The [apogee tests](../tests/apogee/run.sh) cover the shared descent check.
+
 ## Realistic and stress inputs
 
 Observatory defaults to **Realistic** with automatic motor selection. **High · 20–30 km** is a separate extrapolation band. The menu filters motors by band. **Classic** preserves the original generator, including seed 2 and seed 57. A seed only has meaning with its model, options, calibration and curve data. Reopen an archived input to get identical bytes across versions.
@@ -84,6 +90,7 @@ python3 lab/vega.py import timing_gaps/input.json --align-jitter --allow-gaps --
 | `release` (default) | Regular firmware | Ordinary flight outputs |
 | `trace` | Observe a running system through SWD | Ordinary flight outputs |
 | `replay` | Stream raw frames to an isolated board | Suppressed at the HAL and GPIO boundary |
+| `replay-estimator` | Run the experimental estimator on the same isolated bench | Suppressed at the HAL and GPIO boundary |
 
 ```sh
 lab/check.sh
@@ -94,7 +101,7 @@ pio run -e trace -e replay
 
 With no arguments, the checks run entirely on the host. `--build` adds the optional firmware targets and compares both release artifacts, `firmware.bin` and `firmware.elf`, against a clean default build without the lab directory. A Git revision also checks both files against that production reference. The example uses the pre-lab baseline for this change. See [the CI checks](trace.md#checks).
 
-For passive capture use `trace` and the matching `.pio/build/trace/firmware.elf` in CATS Observatory. The `replay` environment includes bench isolation.
+For passive capture use `trace` and the matching `.pio/build/trace/firmware.elf` in CATS Observatory. The `replay` and `replay-estimator` environments include bench isolation.
 
 ## Replay on a board
 

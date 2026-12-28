@@ -112,7 +112,12 @@ void initialize_matrices(kalman_filter_t *const filter) {
 
 void reset_kalman(kalman_filter_t *filter) {
   log_debug("Resetting Kalman Filter...");
+#ifdef CATS_ESTIMATOR_EXPERIMENT
+  // READY follows stationary qualification. Avoid fitting a spurious velocity as acceleration bias.
+  float32_t x_dash[3] = {};
+#else
   float32_t x_dash[3] = {0.0F, 10.0F, 0.0F};
+#endif
   float32_t P_dash[9] = {0.1F, 0.0F, 0.0F, 0.0F, 0.1F, 0.0F, 0.0F, 0.0F, 0.1F};
 
   memcpy(filter->x_bar_data, x_dash, sizeof(x_dash));

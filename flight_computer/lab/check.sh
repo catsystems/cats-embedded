@@ -17,7 +17,7 @@ mkdir "$work/production" "$work/current"
 cp -R src lib platformio.ini pre_config.py "$work/production/"
 cp -R src lib lab platformio.ini pre_config.py "$work/current/"
 pio run --project-dir "$work/production"
-pio run --project-dir "$work/current" -e release -e trace -e replay
+pio run --project-dir "$work/current" -e release -e trace -e replay -e replay-estimator
 
 compare_release() {
   local artifact

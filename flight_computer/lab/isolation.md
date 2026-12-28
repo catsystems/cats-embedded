@@ -2,7 +2,7 @@
 
 Use a dedicated, unloaded Vega. Disconnect deployment devices, actuators, servos and auxiliary loads **before powering the board**, including USB power. Keep them disconnected throughout installation, replay, reset and restoration. Save and verify the installed internal flash image before changing it. Use a known board and keep all other ST-LINK clients closed.
 
-Only the `replay` firmware includes these guards. **Trace-only firmware retains ordinary outputs.** Use the same local ELF that produced the programmed image. Keep USB for power and use SWD for observation. The driver checks GPIOB configuration, lock and output latch values before streaming and at completion. It cannot prove electrical isolation.
+Both `replay` and `replay-estimator` include these guards. **Trace-only firmware retains ordinary outputs.** Use the same local ELF that produced the programmed image. Keep USB for power and use SWD for observation. The driver checks GPIOB configuration, lock and output latch values before streaming and at completion. It cannot prove electrical isolation.
 
 ## What runs
 
