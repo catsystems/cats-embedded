@@ -3,6 +3,7 @@
 /// SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "tasks/telemetry_uart.hpp"
+#include "util/trace_hooks.h"
 
 #include "comm/fifo.hpp"
 #include "target.hpp"
@@ -26,6 +27,7 @@ volatile bool rx_gap = false;
 
 // Called in the UART interrupt or with interrupts masked. Keep bytes arriving after the gap.
 void MarkGap() noexcept {
+  CATS_MARK(CATS_TRACE_RX_GAP, CATS_TRACE_NONE, fifo.used);
   fifo_reset(&fifo);
   rx_gap = true;
 }
@@ -65,11 +67,25 @@ void StartReceive() noexcept {
 }
 
 void Transmit(uint8_t* data, uint16_t size) noexcept {
+  CATS_BEGIN(CATS_OP_UART_TX, TIM1->CNT);
   const auto result = HAL_UART_Transmit(&TELEMETRY_UART_HANDLE, data, size, kTxTimeoutMs);
+  CATS_END(CATS_OP_UART_TX, result);
+#ifdef CATS_TRACE
+  if (result == HAL_OK && size >= 3) {
+    CATS_MARK(CATS_TRACE_UART_TX, CATS_TRACE_NONE,
+              (uint32_t{data[0]} << 16) | (uint32_t{data[1]} << 8) | data[size - 1]);
+  } else if (result != HAL_OK) {
+    static uint32_t counts[CATS_UART_ERROR + 1]{};
+    const auto id = result == HAL_BUSY ? CATS_UART_BUSY : result == HAL_TIMEOUT ? CATS_UART_TIMEOUT : CATS_UART_ERROR;
+    CATS_MARK(CATS_TRACE_UART_HEALTH, id, ++counts[id]);
+  }
+#endif
   // A TX timeout disables RX. Even a successful TX can race the one-byte rearm on HAL's shared lock.
   // If RX fails to rearm, try again on the next send.
   if (receive_started && (result != HAL_OK || !Receiving())) {
+    CATS_BEGIN(CATS_OP_RX_REPAIR, Receiving());
     EnsureReceive();
+    CATS_END(CATS_OP_RX_REPAIR, Receiving());
   }
 }
 

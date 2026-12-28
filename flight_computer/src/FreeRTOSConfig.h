@@ -34,7 +34,24 @@ extern uint32_t SystemCoreClock;
 #define configENABLE_FPU 1
 #define configENABLE_MPU 0
 
-#define configUSE_TRACE_FACILITY                0
+#ifdef CATS_TRACE
+#include "util/trace_hooks.h"
+// FreeRTOS reserves uxTaskNumber for trace clients. Task switches only read it.
+#define configUSE_TRACE_FACILITY           1
+#define traceTASK_CREATE(t)                ((t)->uxTaskNumber = cats_trace_task_create((t), (t)->pcTaskName, (t)->uxPriority))
+#define traceTASK_DELETE(t)                CATS_MARK(CATS_TRACE_TASK_DELETE, (t)->uxTaskNumber, 0)
+#define traceTASK_SWITCHED_IN()            CATS_MARK(CATS_TRACE_TASK_SWITCH_IN, pxCurrentTCB->uxTaskNumber, 0)
+#define traceTASK_SWITCHED_OUT()           CATS_MARK(CATS_TRACE_TASK_SWITCH_OUT, pxCurrentTCB->uxTaskNumber, 0)
+#define traceMOVED_TASK_TO_READY_STATE(t)  CATS_MARK(CATS_TRACE_TASK_READY, (t)->uxTaskNumber, 0)
+#define traceTASK_DELAY()                  CATS_MARK(CATS_TRACE_TASK_DELAY, pxCurrentTCB->uxTaskNumber, xTickCount + xTicksToDelay)
+#define traceTASK_DELAY_UNTIL(tick)        CATS_MARK(CATS_TRACE_TASK_DELAY, pxCurrentTCB->uxTaskNumber, (tick))
+#define traceBLOCKING_ON_QUEUE_SEND(q)     CATS_MARK(CATS_TRACE_QUEUE_BLOCK_SEND, (q)->ucQueueType, (uintptr_t)(q))
+#define traceBLOCKING_ON_QUEUE_RECEIVE(q)  CATS_MARK(CATS_TRACE_QUEUE_BLOCK_RECEIVE, (q)->ucQueueType, (uintptr_t)(q))
+#define traceQUEUE_SEND_FAILED(q)          CATS_MARK(CATS_TRACE_QUEUE_SEND_FAILED, (q)->ucQueueType, (uintptr_t)(q))
+#define traceQUEUE_SEND_FROM_ISR_FAILED(q) traceQUEUE_SEND_FAILED(q)
+#else
+#define configUSE_TRACE_FACILITY 0
+#endif
 #define configUSE_PREEMPTION                    1
 #define configUSE_PORT_OPTIMISED_TASK_SELECTION 0  // TODO: check if this can be 1
 #define configUSE_TICKLESS_IDLE                 0

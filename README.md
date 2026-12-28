@@ -68,6 +68,8 @@ To build the Flight Computer firmware using its debug environment:
 platformio run -d flight_computer --environment debug
 ```
 
+The optional [Vega trace build](./flight_computer/lab/trace.md) records task, interrupt, recorder and UART activity in RAM for CATS Observatory. It leaves the outputs active. The default build remains `release`.
+
 Pull requests are automatically checked for formatting, build errors, and static-analysis warnings.
 
 ## Contributing

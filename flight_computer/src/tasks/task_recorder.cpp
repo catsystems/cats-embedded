@@ -13,6 +13,7 @@
 #include "flash/recorder.hpp"
 #include "tasks/task_recorder.hpp"
 #include "util/log.h"
+#include "util/trace_hooks.h"
 
 namespace {
 
@@ -67,7 +68,9 @@ void fill_queue() {
 
 void write_flight() {
   lfs_file_t file{};
+  CATS_BEGIN(CATS_OP_OPEN, osMessageQueueGetCount(rec_queue));
   const bool opened = start_recording(&file);
+  CATS_END(CATS_OP_OPEN, opened);
   constexpr uint32_t header_size = strlen(code_version) + 1;
   bool healthy =
       opened && check_io(lfs_file_write(&lfs, &file, code_version, header_size), static_cast<int32_t>(header_size));
@@ -76,6 +79,9 @@ void write_flight() {
   uint8_t buffer[kWriteSize + sizeof(rec_elem_t)];
   uint16_t used = 0;
   uint16_t since_sync = 0;
+#ifdef CATS_TRACE
+  uint32_t write_count = 0;
+#endif
   rec_elem_t sample{};
   while (true) {
     const bool stopping = recorder_closing.load();
@@ -98,15 +104,20 @@ void write_flight() {
     used += size;
     since_sync += size;
     if (used >= kWriteSize || since_sync >= kSyncInterval) {
+      CATS_BEGIN(CATS_OP_WRITE, write_count++);
       healthy = check_io(lfs_file_write(&lfs, &file, buffer, used), used);
+      CATS_END(CATS_OP_WRITE, healthy);
       used = 0;
     }
     if (healthy && since_sync >= kSyncInterval) {
+      CATS_BEGIN(CATS_OP_SYNC, osMessageQueueGetCount(rec_queue));
       healthy = check_io(lfs_file_sync(&lfs, &file));
+      CATS_END(CATS_OP_SYNC, healthy ? osMessageQueueGetCount(rec_queue) : UINT32_MAX);
       since_sync = 0;
     }
   }
 
+  CATS_BEGIN(CATS_OP_CLOSE, osMessageQueueGetCount(rec_queue));
   if (healthy && used > 0) {
     healthy = check_io(lfs_file_write(&lfs, &file, buffer, used), used);
   }
@@ -114,8 +125,12 @@ void write_flight() {
     healthy = check_io(lfs_file_sync(&lfs, &file));
   }
   if (opened && check_io(lfs_file_close(&lfs, &file)) && healthy) {
+    CATS_MARK(CATS_TRACE_LIFECYCLE, CATS_LIFE_CLOSE, true);
     create_stats_and_cfg_log();
+  } else {
+    CATS_MARK(CATS_TRACE_LIFECYCLE, CATS_LIFE_CLOSE, false);
   }
+  CATS_END(CATS_OP_CLOSE, osMessageQueueGetCount(rec_queue));
 }
 
 }  // namespace

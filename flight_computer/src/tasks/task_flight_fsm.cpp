@@ -11,6 +11,7 @@
 #include "util/enum_str_maps.hpp"
 #include "util/log.h"
 #include "util/task_util.hpp"
+#include "util/trace_hooks.h"
 
 namespace task {
 
@@ -19,6 +20,7 @@ namespace task {
 
   fsm_flag_id = osEventFlagsNew(nullptr);
   osEventFlagsSet(fsm_flag_id, CALIBRATING);
+  CATS_MARK(CATS_TRACE_PHASE, CATS_TRACE_NONE, CALIBRATING);
 
   trigger_event(EV_CALIBRATE);
 
@@ -34,6 +36,7 @@ namespace task {
     if (flight_state.state_changed) {
       log_info("State Changed FlightFSM to %s", GetStr(flight_state.flight_state, fsm_map));
       log_sim("State Changed FlightFSM to %s", GetStr(flight_state.flight_state, fsm_map));
+      CATS_MARK(CATS_TRACE_PHASE, CATS_TRACE_NONE, flight_state.flight_state);
       record(tick_count, FLIGHT_STATE, &flight_state.flight_state);
     }
 

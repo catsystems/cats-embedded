@@ -3,6 +3,8 @@
 /// SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "main.hpp"
+#include "util/trace_hooks.h"
+
 #include "cmsis_os.h"
 #include "target.hpp"
 
@@ -60,6 +62,7 @@ int main() {
   }
 
   usb_device_initialized = target_init();
+  CATS_TRACE_INIT();
 
   // Build digital io
   static driver::OutputPin imu_cs(GPIOB, 0U);

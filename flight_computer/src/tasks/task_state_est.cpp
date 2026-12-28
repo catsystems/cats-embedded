@@ -5,6 +5,7 @@
 #include "tasks/task_state_est.hpp"
 #include "config/globals.hpp"
 #include "util/task_util.hpp"
+#include "util/trace_hooks.h"
 
 namespace task {
 
@@ -76,7 +77,9 @@ estimation_output_t StateEstimation::GetEstimationOutput() const noexcept {
     GetEstimationInputData();
 
     /* Do a Kalman Step */
+    CATS_BEGIN(CATS_OP_KALMAN, tick_count);
     kalman_step(&m_filter, m_fsm_enum);
+    CATS_END(CATS_OP_KALMAN, tick_count);
 
     orientation_info_t orientation_info{};
     /*
@@ -106,6 +109,10 @@ estimation_output_t StateEstimation::GetEstimationOutput() const noexcept {
     if (m_fsm_enum >= DROGUE) {
       flight_info.acceleration = m_filter.x_bar_data[2];
     }
+    CATS_MARK(CATS_TRACE_SIGNAL_FLOAT, CATS_SIGNAL_HEIGHT, __builtin_bit_cast(uint32_t, flight_info.height));
+    CATS_MARK(CATS_TRACE_SIGNAL_FLOAT, CATS_SIGNAL_VELOCITY, __builtin_bit_cast(uint32_t, flight_info.velocity));
+    CATS_MARK(CATS_TRACE_SIGNAL_FLOAT, CATS_SIGNAL_ACCELERATION,
+              __builtin_bit_cast(uint32_t, flight_info.acceleration));
     record(tick_count, FLIGHT_INFO, &flight_info);
 
     // log_info("H: %ld; V: %ld; A: %ld; O: %ld", (int32_t)((float)filter.x_bar.pData[0] * 1000),
