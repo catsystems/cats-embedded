@@ -2,6 +2,10 @@
 ///
 /// SPDX-License-Identifier: GPL-3.0-or-later
 
+#ifdef CATS_REPLAY
+#include "bench.hpp"
+#endif
+
 #include "target.hpp"
 
 #include "config/globals.hpp"
@@ -29,6 +33,9 @@ SI_data_t Preprocessing::GetSIData() const noexcept { return m_si_data; }
   uint32_t tick_count = osKernelGetTickCount();
   constexpr uint32_t tick_update = sysGetTickFreq() / CONTROL_SAMPLING_FREQ;
   while (true) {
+#ifdef CATS_REPLAY
+    bench_check_end();
+#endif
     /* update fsm enum */
     bool fsm_updated = GetNewFsmEnum();
 

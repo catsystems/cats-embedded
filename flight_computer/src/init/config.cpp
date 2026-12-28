@@ -18,12 +18,31 @@ static void init_timers();
 void load_and_set_config() {
   HAL_Delay(100);
   cc_init();
+#ifdef CATS_REPLAY
+  if (!cc_load()) Error_Handler();
+#else
   cc_load();
+#endif
   log_info("Config initialization complete.");
 
   HAL_Delay(100);
   create_event_map();
   init_timers();
+#if defined(CATS_REPLAY) || defined(CATS_NATIVE)
+  // A partially allocated profile cannot reproduce the requested test.
+  if (event_action_map == nullptr) Error_Handler();
+  for (int i = 0; i < NUM_EVENTS; ++i) {
+    auto &entry = event_action_map[i];
+    if (entry.num_actions != cc_get_num_actions(static_cast<cats_event_e>(i))) Error_Handler();
+    if (entry.num_actions == 0) {
+      // The peripheral worker logs the first action even for empty events.
+      static peripheral_act_t no_action{};
+      entry.action_list = &no_action;
+    } else if (entry.action_list == nullptr) {
+      Error_Handler();
+    }
+  }
+#endif
 }
 
 static void create_event_map() {
@@ -81,10 +100,17 @@ static void init_timers() {
   /* Create Timers */
   for (uint32_t i = 0; i < NUM_TIMERS; i++) {
     if (global_cats_config.timers[i].duration > 0) {
+#if defined(CATS_REPLAY) || defined(CATS_NATIVE)
+      // CMSIS passes a single pointer. Supply the default event policy explicitly.
+      const auto fire = [](void *arg) { trigger_event(static_cast<const cats_timer_t *>(arg)->execute_event, true); };
+      ev_timers[i].timer_id = osTimerNew(fire, osTimerOnce, &ev_timers[i], nullptr);
+      if (ev_timers[i].timer_id == nullptr) Error_Handler();
+#else
       // NOLINTBEGIN(cppcoreguidelines-pro-type-reinterpret-cast)
       ev_timers[i].timer_id = osTimerNew(reinterpret_cast<osTimerFunc_t>(trigger_event), osTimerOnce,
                                          reinterpret_cast<void *>(ev_timers[i].execute_event), nullptr);
       // NOLINTEND(cppcoreguidelines-pro-type-reinterpret-cast)
+#endif
     }
   }
 }

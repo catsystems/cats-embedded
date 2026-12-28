@@ -3,6 +3,10 @@
 /// SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "tasks/task_sensor_read.hpp"
+#ifdef CATS_REPLAY
+#include "bench.hpp"
+#endif
+
 #include "cmsis_os.h"
 #include "config/globals.hpp"
 #include "flash/recorder.hpp"
@@ -47,6 +51,19 @@ imu_data_t SensorRead::GetImu(uint8_t index) const noexcept { return m_imu_data[
     } else {
       m_barometer->Prepare(sensor::Ms5607::Request::kTemperature);
       m_current_readout = SensorRead::BaroReadoutType::kReadBaroPressure;
+#ifdef CATS_REPLAY
+      // Keep the barometer transactions above and the IMU reads below. Only the
+      // replay stream can update the public sensor slots, even on a missing sample.
+      static_assert(NUM_BARO == 1 && NUM_IMU == 1);
+      const bool sampled = bench_sample(m_imu_data[0], m_baro_data[0]);
+      if (sampled) record(tick_count, BARO, &m_baro_data[0]);
+      if (imu_initialized[0]) {
+        int16_t discard[3]{};
+        m_imu->ReadGyroRaw(discard);
+        m_imu->ReadAccelRaw(discard);
+      }
+      if (sampled) record(tick_count, IMU, &m_imu_data[0]);
+#else
       /* For Simulator */
       if (simulation_started) {
         for (int i = 0; i < NUM_BARO; i++) {
@@ -75,6 +92,7 @@ imu_data_t SensorRead::GetImu(uint8_t index) const noexcept { return m_imu_data[
         }
         record(tick_count, add_id_to_record_type(IMU, i), &(m_imu_data[i]));
       }
+#endif
     }
 
     tick_count += tick_update;

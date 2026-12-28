@@ -4,6 +4,11 @@
 
 #include "main.hpp"
 #include "util/trace_hooks.h"
+#ifdef CATS_REPLAY
+#include "bench.hpp"
+#include "drivers/w25q.hpp"
+#include "storage.hpp"
+#endif
 
 #include "cmsis_os.h"
 #include "target.hpp"
@@ -99,12 +104,22 @@ int main() {
   log_info("System initialization complete.");
 
   HAL_Delay(10);
+#ifdef CATS_REPLAY
+  // Normal first-boot setup may format the volume or create missing files.
+  if (w25q_init() != W25Q_OK) Error_Handler();
+  HAL_Delay(100);
+  if (!bench_mount_storage()) Error_Handler();
+#else
   init_storage();
+#endif
   log_info("LFS initialization complete.");
 
   HAL_Delay(10);
   load_and_set_config();
   log_info("Config load complete.");
+#ifdef CATS_REPLAY
+  bench_configure();
+#endif
 
   // After loading the config we can set the servos to the initial position
   servo1.SetPosition(global_cats_config.initial_servo_position[0]);
@@ -175,6 +190,9 @@ int main() {
 
   log_disable();
 
+#ifdef CATS_REPLAY
+  bench_wait_for_input();
+#endif
   rtos_started = true;
 
   /* Start scheduler */

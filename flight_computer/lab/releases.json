@@ -1,0 +1,96 @@
+{
+  "source": "https://api.github.com/repos/catsystems/cats-embedded/releases?per_page=100",
+  "checked": "2026-12-25",
+  "images": [
+    {
+      "version": "3.0.2",
+      "size": 234776,
+      "sha256": "9edbaf02d7bc24ca85a0047e8ae0888b4b177693cbc05dcc0686d1b86cf5329a",
+      "prerelease": false,
+      "assets": [
+        {
+          "tag": "2026.12",
+          "name": "flight_computer-3.0.2.bin",
+          "id": 824101450
+        },
+        {
+          "tag": "2026.10.1",
+          "name": "flight_computer-3.0.2.bin",
+          "id": 650912113
+        },
+        {
+          "tag": "2026.10",
+          "name": "flight_computer-3.0.2.bin",
+          "id": 641641174
+        },
+        {
+          "tag": "2026.09.1",
+          "name": "flight_computer-3.0.2.bin",
+          "id": 579649143
+        },
+        {
+          "tag": "2026.09",
+          "name": "flight_computer-3.0.2.bin",
+          "id": 546063813
+        },
+        {
+          "tag": "v3.0.2",
+          "name": "flight_computer.bin",
+          "id": 245220991
+        }
+      ]
+    },
+    {
+      "version": "3.0.1-euroc",
+      "size": 223376,
+      "sha256": "ac1e17d4ce51201047204fe5f0edb9854a74ec926d738380f0b85829bd1cb27e",
+      "prerelease": false,
+      "assets": [
+        {
+          "tag": "v3.0.1-euroc",
+          "name": "flight_computer-euroc.bin",
+          "id": 129697113
+        }
+      ]
+    },
+    {
+      "version": "3.0.1",
+      "size": 223304,
+      "sha256": "1594cdef4434b343f43479d3d4297fc75ade98031e3f9449ece718a01a38d33e",
+      "prerelease": false,
+      "assets": [
+        {
+          "tag": "v3.0.1",
+          "name": "flight_computer.bin",
+          "id": 129638680
+        }
+      ]
+    },
+    {
+      "version": "3.0.0",
+      "size": 223280,
+      "sha256": "537bf1c6323ecc1ab972c87972e4566de3d825392758a2c49aa01656ce13009d",
+      "prerelease": false,
+      "assets": [
+        {
+          "tag": "v3.0.0",
+          "name": "flight_computer.bin",
+          "id": 129601845
+        }
+      ]
+    },
+    {
+      "version": "3.0.0-RC2",
+      "size": 221896,
+      "sha256": "b987e8770273ce83131c84bcec89a9c7f3484937799b4c9f58e5cbf80aba77c2",
+      "prerelease": true,
+      "assets": [
+        {
+          "tag": "v3.0.0-RC2",
+          "name": "firmware.bin",
+          "id": 120346631
+        }
+      ]
+    }
+  ]
+}
