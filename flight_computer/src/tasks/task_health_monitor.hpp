@@ -9,7 +9,7 @@
 
 namespace task {
 
-class HealthMonitor final : public Task<HealthMonitor, 256> {
+class HealthMonitor final : public Task<HealthMonitor, 384> {
  public:
   explicit HealthMonitor(const Buzzer& task_buzzer) : m_task_buzzer(task_buzzer) { DeterminePyroCheck(); }
 

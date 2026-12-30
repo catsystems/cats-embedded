@@ -21,7 +21,7 @@ namespace task {
  * @param argument: Not used
  * @retval None
  */
-// NOLINTNEXTLINE(readability-convert-member-functions-to-static)
+// NOLINTNEXTLINE(readability-make-member-function-const) Overrides the non-const Task::Run.
 [[noreturn]] void Peripherals::Run() noexcept {
   cats_event_e curr_event{EV_CALIBRATE};
   while (true) {
@@ -35,8 +35,8 @@ namespace task {
         }
       }
 
-      /* Arm the pyro channels when going into ready */
-      if (curr_event >= EV_READY) {
+      // In test mode a queued event must not rearm the outputs after a disarm or timeout.
+      if (!m_testing_enabled && curr_event >= EV_READY) {
         HAL_GPIO_WritePin(PYRO_EN_GPIO_Port, PYRO_EN_Pin, GPIO_PIN_SET);
       }
       /* Disarm the pyro channels when going into calibrating */

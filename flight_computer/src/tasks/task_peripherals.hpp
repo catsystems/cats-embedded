@@ -13,7 +13,8 @@ extern const uint32_t EVENT_QUEUE_SIZE;
 
 namespace task {
 
-class Peripherals final : public Task<Peripherals, 256> {
+class Peripherals final : public Task<Peripherals, 384> {
+  const bool m_testing_enabled{global_cats_config.enable_testing_mode};
   [[noreturn]] void Run() noexcept override;
 };
 

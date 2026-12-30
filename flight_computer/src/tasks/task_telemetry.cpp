@@ -4,14 +4,14 @@
 
 #include "tasks/task_telemetry.hpp"
 
+#include <cmath>
 #include <cstring>
 
-#include "comm/fifo.hpp"
-#include "comm/stream.hpp"
 #include "config/cats_config.hpp"
 #include "config/globals.hpp"
 #include "drivers/adc.hpp"
 #include "tasks/task_peripherals.hpp"
+#include "tasks/telemetry_uart.hpp"
 #include "util/battery.hpp"
 #include "util/crc.hpp"
 #include "util/gnss.hpp"
@@ -20,16 +20,6 @@
 #include "util/telemetry_reg.hpp"
 
 namespace task {
-
-constexpr uint8_t UART_FIFO_SIZE = 40;
-
-// NOLINTBEGIN(cppcoreguidelines-avoid-non-const-global-variables)
-static uint8_t uart_char;
-static uint8_t usb_fifo_in_buf[UART_FIFO_SIZE];
-static fifo_t uart_fifo = {
-    .head = 0, .tail = 0, .used = 0, .size = UART_FIFO_SIZE, .buf = usb_fifo_in_buf, .mutex = false};
-static stream_t uart_stream = {.fifo = &uart_fifo, .timeout_msec = 1};
-// NOLINTEND(cppcoreguidelines-avoid-non-const-global-variables)
 
 enum state_e {
   STATE_OP,
@@ -42,6 +32,59 @@ constexpr uint8_t INDEX_OP = 0;
 constexpr uint8_t INDEX_LEN = 1;
 constexpr uint8_t TELE_MAX_POWER = 30;
 static constexpr uint32_t kDefaultPaGain = 34;
+
+namespace {
+constexpr uint32_t kGnssTimeoutMs = 2000;
+constexpr uint32_t kTestingTimeoutMs = 2000;
+// A full frame takes less than 2 ms at 115200 baud. Discard fragments across longer pauses.
+constexpr uint32_t kFrameGapMs = 20;
+
+uint32_t SecondsOfDay(gnss_time_t utc) noexcept { return utc.hour * 3600U + utc.min * 60U + utc.sec; }
+
+void UpdateUtc(gnss_data_t& gnss, gnss_time_t utc, uint32_t received_ms) noexcept {
+  // The radio sends whole seconds separately from the faster position stream.
+  constexpr uint32_t kDay = 86400;
+  if (gnss.time_seen) {
+    const uint32_t second = SecondsOfDay(utc);
+    const uint32_t delta = (second + kDay - SecondsOfDay(gnss.time)) % kDay;
+    if (delta == 0) {
+      gnss.resync_second = UINT32_MAX;
+      return;
+    }
+    // Accept midnight rollover. A backward clock correction needs two consecutive seconds after expiry.
+    if (delta >= kDay / 2) {
+      if (gnss.time_current && received_ms - gnss.time_received_ms < kGnssTimeoutMs) {
+        return;
+      }
+      if (second != gnss.resync_second || received_ms - gnss.resync_received_ms >= kGnssTimeoutMs) {
+        gnss.resync_second = (second + 1) % kDay;
+        gnss.resync_received_ms = received_ms;
+        return;
+      }
+    }
+  }
+  gnss.resync_second = UINT32_MAX;
+  gnss.time = utc;
+  gnss.time_received_ms = received_ms;
+  gnss.time_seen = true;
+  gnss.time_current = true;
+  log_info("[GNSS time]: %02hu:%02hu:%02hu UTC", utc.hour, utc.min, utc.sec);
+}
+
+void ExpireGnss(gnss_data_t& gnss, uint32_t now_ms) noexcept {
+  if (now_ms - gnss.resync_received_ms >= kGnssTimeoutMs) {
+    gnss.resync_second = UINT32_MAX;
+  }
+  if (now_ms - gnss.time_received_ms >= kGnssTimeoutMs) {
+    gnss.time_current = false;
+  }
+  // Clear the fix permanently so neither a new UTC nor tick rollover can revive it.
+  if (!gnss.time_current || now_ms - gnss.position_received_ms >= kGnssTimeoutMs) {
+    gnss.position.lat = 0.F;
+    gnss.position.lon = 0.F;
+  }
+}
+}  // namespace
 
 void Telemetry::PackTxMessage(uint32_t ts, gnss_data_t* gnss, packed_tx_msg_t* tx_payload,
                               estimation_output_t estimation_data) const noexcept {
@@ -100,22 +143,37 @@ void Telemetry::PackTxMessage(uint32_t ts, gnss_data_t* gnss, packed_tx_msg_t* t
   }
 }
 
-void Telemetry::ParseRxMessage(packed_rx_msg_t* rx_payload) noexcept {
+void Telemetry::ExpireTesting(uint32_t now_ms) noexcept {
+  if (m_testing_armed && now_ms - m_test_command_ms >= kTestingTimeoutMs) {
+    HAL_GPIO_WritePin(PYRO_EN_GPIO_Port, PYRO_EN_Pin, GPIO_PIN_RESET);
+    m_testing_armed = false;
+    m_event_reset = false;
+  }
+}
+
+void Telemetry::ParseRxMessage(const packed_rx_msg_t* rx_payload, uint32_t received_ms) noexcept {
   /* Check if Correct Header */
   if (rx_payload->header != RX_PACKET_HEADER) {
     return;
   }
 
   /* Check if the test phrase matches */
-  if (rx_payload->passcode != m_test_phrase_crc) {
+  if (rx_payload->passcode != m_test_phrase_crc || rx_payload->enable_testing_telemetry > 1 ||
+      rx_payload->event > EV_CUSTOM_2) {
     return;
   }
 
-  /* Packet Received, reset timeout */
-  m_testing_timeout = osKernelGetTickCount();
+  // A queued command must not extend an expired session. Always honor a valid disarm.
+  const uint32_t now_ms = HAL_GetTick();
+  ExpireTesting(now_ms);
+  if (rx_payload->enable_testing_telemetry != 0 &&
+      (now_ms - received_ms >= kTestingTimeoutMs || (rx_payload->event != 0 && !m_testing_armed))) {
+    return;
+  }
 
   /* If the testing is armed, arm pyros */
-  if (rx_payload->enable_testing_telemetry) {
+  if (rx_payload->enable_testing_telemetry != 0) {
+    m_test_command_ms = received_ms;
     HAL_GPIO_WritePin(PYRO_EN_GPIO_Port, PYRO_EN_Pin, GPIO_PIN_SET);
     m_testing_armed = true;
   } else {
@@ -125,12 +183,12 @@ void Telemetry::ParseRxMessage(packed_rx_msg_t* rx_payload) noexcept {
 
   /* Check if we received a zero; if we do, a new event can be triggered */
   if (rx_payload->event == 0) {
-    m_event_reset = true;
+    m_event_reset = m_testing_armed;
   }
 
   /* Add event to eventqueue if its a valid event, if the flight computer is armed and if the last triggered event was
    * cleared by the groundstation */
-  if ((rx_payload->event <= EV_CUSTOM_2) && (rx_payload->event > EV_CALIBRATE) && m_testing_armed && m_event_reset) {
+  if ((rx_payload->event > EV_CALIBRATE) && m_testing_armed && m_event_reset) {
     trigger_event(static_cast<cats_event_e>(rx_payload->event), false);
     /* Event thrown, set boolean to false and wait until groundstation clears the event again before triggering new
      * events */
@@ -143,13 +201,15 @@ void Telemetry::ParseRxMessage(packed_rx_msg_t* rx_payload) noexcept {
   /* Give the telemetry hardware some time to initialize */
   osDelay(5000);
 
-  /* Check if we are in testing mode */
-  bool testing_enabled = false;
-  /* Check if valid link parameters are set for testing mode to be enabled */
-  /* If no test phrase is set, don't allow testing mode */
-  if (global_cats_config.telemetry_settings.test_phrase[0] != '\0') {
-    testing_enabled = global_cats_config.enable_testing_mode;
-    const char* test_phrase = global_cats_config.telemetry_settings.test_phrase;
+  // Only accept test commands in the mode selected at boot, with a configured test phrase.
+  const auto& settings = global_cats_config.telemetry_settings;
+  const bool link_enabled = settings.enable_telemetry && settings.link_phrase[0] != '\0' &&
+                            memchr(settings.link_phrase, '\0', sizeof(settings.link_phrase)) != nullptr;
+  const auto& test_phrase = settings.test_phrase;
+  m_accept_test_commands = m_testing_enabled && link_enabled &&
+                           memchr(test_phrase, '\0', sizeof(test_phrase)) != nullptr &&
+                           strlen(test_phrase) >= kMinConnPhraseChars;
+  if (m_accept_test_commands) {
     // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
     m_test_phrase_crc = crc32(reinterpret_cast<const uint8_t*>(test_phrase), strlen(test_phrase));
   }
@@ -160,8 +220,8 @@ void Telemetry::ParseRxMessage(packed_rx_msg_t* rx_payload) noexcept {
   SendSettings(CMD_POWER_LEVEL, global_cats_config.telemetry_settings.power_level);
   osDelay(100);
 
-  /* if we are in the testing mode, set the receiver to bidirectional mode */
-  if (testing_enabled) {
+  /* Use bidirectional mode only when test commands are allowed. */
+  if (m_accept_test_commands) {
     SendSettings(CMD_MODE, BIDIRECTIONAL);
   } else {
     SendSettings(CMD_MODE, UNIDIRECTIONAL);
@@ -170,9 +230,8 @@ void Telemetry::ParseRxMessage(packed_rx_msg_t* rx_payload) noexcept {
   osDelay(100);
 
   /* Only start the telemetry when a link phrase is set and if the telemetry is enabled. */
-  if ((global_cats_config.telemetry_settings.link_phrase[0] != '\0') &&
-      (global_cats_config.telemetry_settings.enable_telemetry)) {
-    SendLinkPhrase();
+  if (link_enabled) {
+    SendLinkPhrase(strlen(settings.link_phrase));
     osDelay(100);
     SendEnable();
   } else {
@@ -180,17 +239,16 @@ void Telemetry::ParseRxMessage(packed_rx_msg_t* rx_payload) noexcept {
   }
 
   /* Start the interrupt request for the UART */
-  HAL_UART_Receive_IT(&TELEMETRY_UART_HANDLE, &uart_char, 1);
+  telemetry_uart::StartReceive();
 
   uint8_t uart_buffer[20];
   uint32_t uart_index = 0;
   state_e state = STATE_OP;
   bool valid_op = false;
+  uint32_t last_byte_ms = 0;
 
   gnss_data_t gnss_data = {};
   bool gnss_position_received = false;
-
-  uint32_t uart_timeout = osKernelGetTickCount();
 
   uint32_t tick_count = osKernelGetTickCount();
   constexpr uint32_t tick_update = sysGetTickFreq() / TELEMETRY_SAMPLING_FREQ;
@@ -204,6 +262,7 @@ void Telemetry::ParseRxMessage(packed_rx_msg_t* rx_payload) noexcept {
     }
 
     if (m_testing_enabled) {
+      ExpireTesting(HAL_GetTick());
       if (!m_testing_armed) {
         m_task_buzzer.Beep(Buzzer::BeepCode::kTesting);
       } else {
@@ -211,21 +270,22 @@ void Telemetry::ParseRxMessage(packed_rx_msg_t* rx_payload) noexcept {
       }
     }
 
-    PackTxMessage(tick_count, &gnss_data, &tx_payload, estimation_output);
-
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
-    SendTxPayload(reinterpret_cast<uint8_t*>(&tx_payload), sizeof(packed_tx_msg_t));
-
-    if ((tick_count - uart_timeout) > 60000) {
-      uart_timeout = tick_count;
-      HAL_UART_Receive_IT(&TELEMETRY_UART_HANDLE, &uart_char, 1);
-    }
-
-    /* Check for data from the Telemetry MCU */
-    while (stream_length(&uart_stream) > 1) {
+    // Discard a partial frame if reception was interrupted. Never splice bytes across a gap.
+    while (true) {
       uint8_t ch{0};
-      uart_timeout = tick_count;
-      stream_read_byte(&uart_stream, &ch);
+      uint32_t received_ms{};
+      const auto result = telemetry_uart::ReadByte(ch, received_ms);
+      if (result == telemetry_uart::ReadResult::kEmpty) {
+        break;
+      }
+      if (result == telemetry_uart::ReadResult::kGap || received_ms - last_byte_ms > kFrameGapMs) {
+        uart_index = 0;
+        state = STATE_OP;
+      }
+      if (result == telemetry_uart::ReadResult::kGap) {
+        continue;
+      }
+      last_byte_ms = received_ms;
       switch (state) {
         case STATE_OP:
           valid_op = CheckValidOpCode(ch);
@@ -242,6 +302,8 @@ void Telemetry::ParseRxMessage(packed_rx_msg_t* rx_payload) noexcept {
             } else {
               state = STATE_CRC;
             }
+          } else {
+            state = STATE_OP;
           }
           break;
         case STATE_DATA:
@@ -256,7 +318,13 @@ void Telemetry::ParseRxMessage(packed_rx_msg_t* rx_payload) noexcept {
         case STATE_CRC: {
           const uint8_t crc = crc8(uart_buffer, uart_index + 2);
           if (crc == ch) {
-            gnss_position_received = Parse(uart_buffer[INDEX_OP], &uart_buffer[2], uart_buffer[INDEX_LEN], &gnss_data);
+            // Preserve each fix in a burst, including satellite updates following that fix.
+            if (gnss_position_received && uart_buffer[INDEX_OP] == CMD_GNSS_LOC) {
+              record(tick_count, GNSS_INFO, &gnss_data.position);
+              gnss_position_received = false;
+            }
+            gnss_position_received |=
+                Parse(uart_buffer[INDEX_OP], &uart_buffer[2], uart_buffer[INDEX_LEN], &gnss_data, received_ms);
           }
           uart_index = 0;
           state = STATE_OP;
@@ -272,13 +340,19 @@ void Telemetry::ParseRxMessage(packed_rx_msg_t* rx_payload) noexcept {
       gnss_position_received = false;
     }
 
+    // Drain RX before checking freshness so an update already in the FIFO counts on this send.
+    ExpireGnss(gnss_data, HAL_GetTick());
+    PackTxMessage(tick_count, &gnss_data, &tx_payload, estimation_output);
+
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
+    SendTxPayload(reinterpret_cast<uint8_t*>(&tx_payload), sizeof(packed_tx_msg_t));
+
     /* Log GNSS time when changing to THRUSTING. */
     if (fsm_updated && (m_fsm_enum == THRUSTING)) {
-      /* Time will be 0 if it was never received. */
-      /* TODO: Keep track of the last timestamp when the GNSS time was received and add the difference between that and
-       * current one to the GNSS time. This should be done when the date information is also sent via UART. */
-      log_info("Logging GNSS Time: %02hu:%02hu:%02hu UTC", gnss_data.time.hour, gnss_data.time.min, gnss_data.time.sec);
-      global_flight_stats.liftoff_time = gnss_data.time;
+      /* The log uses zero for unavailable UTC. */
+      const auto utc = gnss_data.time_current ? gnss_data.time : gnss_time_t{};
+      log_info("Logging GNSS Time: %02hu:%02hu:%02hu UTC", utc.hour, utc.min, utc.sec);
+      global_flight_stats.liftoff_time = utc;
     }
 
     /* Go to high power mode if adaptive power is enabled */
@@ -299,12 +373,6 @@ void Telemetry::ParseRxMessage(packed_rx_msg_t* rx_payload) noexcept {
 
     RequestVersionNum();
 
-    /* Disable the pyro channels if we are in testing mode and the timeout is achieved */
-    if ((osKernelGetTickCount() - m_testing_timeout) > 2000 && testing_enabled) {
-      HAL_GPIO_WritePin(PYRO_EN_GPIO_Port, PYRO_EN_Pin, GPIO_PIN_RESET);
-      m_testing_armed = false;
-    }
-
     tick_count += tick_update;
     osDelayUntil(tick_count);
   }
@@ -323,62 +391,67 @@ bool Telemetry::CheckValidOpCode(uint8_t op_code) noexcept {
  * @param buffer [in]
  * @param length [in]
  * @param gnss [out]
- * @return
+ * @param received_ms [in] HAL tick when the frame's CRC byte arrived.
+ * @return true only if the frame contains a valid GNSS position.
  */
-bool Telemetry::Parse(uint8_t op_code, const uint8_t* buffer, uint32_t length, gnss_data_t* gnss) noexcept {
-  if (length < 1) {
+bool Telemetry::Parse(uint8_t op_code, const uint8_t* buffer, uint32_t length, gnss_data_t* gnss,
+                      uint32_t received_ms) noexcept {
+  if (length < 1 || length > 16) {
     return false;
   }
 
-  bool gnss_position_received = false;
-
   if (op_code == CMD_RX) {
-    packed_rx_msg_t rx_payload{};
-    memcpy(&rx_payload, buffer, length);
-    ParseRxMessage(&rx_payload);
-    // log_info("RX received");
-  } else if (op_code == CMD_INFO) {
-    // log_info("Link Info received");
-  } else if (op_code == CMD_GNSS_LOC) {
-    gnss_position_received = true;
-    memcpy(&(gnss->position.lat), buffer, 4);
-    memcpy(&(gnss->position.lon), &buffer[4], 4);
+    // The radio may append a sixteenth byte to the ground station's 15-byte command.
+    static_assert(sizeof(packed_rx_msg_t) == 15);
+    if (m_accept_test_commands && (length == sizeof(packed_rx_msg_t) || length == 16)) {
+      packed_rx_msg_t rx_payload{};
+      memcpy(&rx_payload, buffer, sizeof(rx_payload));
+      ParseRxMessage(&rx_payload, received_ms);
+    }
+  } else if (op_code == CMD_GNSS_LOC && length == 12) {
+    // Two floats followed by the altitude, which Vega does not use.
+    float lat{};
+    float lon{};
+    memcpy(&lat, buffer, sizeof(lat));
+    memcpy(&lon, buffer + sizeof(lat), sizeof(lon));
+    if (!std::isfinite(lat) || !std::isfinite(lon) || std::fabs(lat) > 90.F || std::fabs(lon) > 180.F ||
+        (lat == 0.F && lon == 0.F)) {
+      return false;
+    }
+    gnss->position.lat = lat;
+    gnss->position.lon = lon;
+    gnss->position_received_ms = received_ms;
     log_info("[GNSS location]: LAT: %f, LON: %f", (double)gnss->position.lat, (double)gnss->position.lon);
-  } else if (op_code == CMD_GNSS_INFO) {
-    gnss_position_received = true;
+    return true;
+  } else if (op_code == CMD_GNSS_INFO && length == 1) {
     gnss->position.sats = buffer[0];
     log_info("[GNSS info]: sats: %u", gnss->position.sats);
-  } else if (op_code == CMD_GNSS_TIME) {
-    gnss->time = (gnss_time_t){.hour = buffer[2], .min = buffer[1], .sec = buffer[0]};
-    log_info("[GNSS time]: %02hu:%02hu:%02hu UTC", gnss->time.hour, gnss->time.min, gnss->time.sec);
-  } else if (op_code == CMD_TEMP_INFO) {
-    memcpy(&m_amplifier_temperature, buffer, 4);
+  } else if (op_code == CMD_GNSS_TIME && length == 3 && buffer[2] < 24 && buffer[1] < 60 && buffer[0] < 60) {
+    UpdateUtc(*gnss, {.hour = buffer[2], .min = buffer[1], .sec = buffer[0]}, received_ms);
+  } else if (op_code == CMD_TEMP_INFO && length == sizeof(m_amplifier_temperature)) {
+    memcpy(&m_amplifier_temperature, buffer, sizeof(m_amplifier_temperature));
     if (m_amplifier_temperature > k_amplifier_hot_limit) {
       add_error(CATS_ERR_TELEMETRY_HOT);
     }
-  } else if (op_code == CMD_VERSION_INFO) {
-    for (uint32_t i = 0; i < length; i++) {
-      telemetry_code_version[i] = static_cast<char>(buffer[i]);
-    }
-
-  } else {
-    log_error("Unknown Op Code");
+  } else if (op_code == CMD_VERSION_INFO && length < sizeof(telemetry_code_version)) {
+    memcpy(telemetry_code_version, buffer, length);
+    telemetry_code_version[length] = '\0';
   }
 
-  return gnss_position_received;
+  return false;
 }
 
-void Telemetry::SendLinkPhrase() noexcept {
+void Telemetry::SendLinkPhrase(uint32_t length) noexcept {
   const char* phrase = global_cats_config.telemetry_settings.link_phrase;
   // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast) char* and uint8_t* are interchangeable
-  uint32_t uplink_phrase_crc = crc32(reinterpret_cast<const uint8_t*>(phrase), strlen(phrase));
+  uint32_t uplink_phrase_crc = crc32(reinterpret_cast<const uint8_t*>(phrase), length);
   uint8_t out[7];  // 1 OP + 1 LEN + 4 DATA + 1 CRC
   out[0] = CMD_LINK_PHRASE;
   out[1] = 4;
   memcpy(&out[2], &uplink_phrase_crc, 4);
   out[6] = crc8(out, 6);
 
-  HAL_UART_Transmit(&TELEMETRY_UART_HANDLE, out, 7, 2);
+  telemetry_uart::Transmit(out, 7);
 }
 
 void Telemetry::SendSettings(uint8_t command, uint8_t value) noexcept {
@@ -388,7 +461,7 @@ void Telemetry::SendSettings(uint8_t command, uint8_t value) noexcept {
   out[2] = value;
   out[3] = crc8(out, 3);
 
-  HAL_UART_Transmit(&TELEMETRY_UART_HANDLE, out, 4, 2);
+  telemetry_uart::Transmit(out, 4);
 }
 
 void Telemetry::RequestVersionNum() noexcept {
@@ -401,7 +474,7 @@ void Telemetry::RequestVersionNum() noexcept {
   out[1] = 0;
   out[2] = crc8(out, 2);
 
-  HAL_UART_Transmit(&TELEMETRY_UART_HANDLE, out, 3, 2);
+  telemetry_uart::Transmit(out, 3);
 }
 
 void Telemetry::SendEnable() noexcept {
@@ -410,7 +483,7 @@ void Telemetry::SendEnable() noexcept {
   out[1] = 0;
   out[2] = crc8(out, 2);
 
-  HAL_UART_Transmit(&TELEMETRY_UART_HANDLE, out, 3, 2);
+  telemetry_uart::Transmit(out, 3);
 }
 
 void Telemetry::SendDisable() noexcept {
@@ -419,7 +492,7 @@ void Telemetry::SendDisable() noexcept {
   out[1] = 0;
   out[2] = crc8(out, 2);
 
-  HAL_UART_Transmit(&TELEMETRY_UART_HANDLE, out, 3, 2);
+  telemetry_uart::Transmit(out, 3);
 }
 
 void Telemetry::SendTxPayload(uint8_t* payload, uint32_t length) noexcept {
@@ -428,15 +501,7 @@ void Telemetry::SendTxPayload(uint8_t* payload, uint32_t length) noexcept {
   out[1] = static_cast<uint8_t>(length);
   memcpy(&out[2], payload, length);
   out[length + 2] = crc8(out, length + 2);
-  HAL_UART_Transmit(&TELEMETRY_UART_HANDLE, out, length + 3, 2);
-}
-
-extern "C" void HAL_UART_RxCpltCallback(UART_HandleTypeDef* huart) {
-  if (huart == &TELEMETRY_UART_HANDLE) {
-    const uint8_t tmp = uart_char;
-    HAL_UART_Receive_IT(&TELEMETRY_UART_HANDLE, &uart_char, 1);
-    stream_write_byte(&uart_stream, tmp);
-  }
+  telemetry_uart::Transmit(out, static_cast<uint16_t>(length + 3));
 }
 
 }  // namespace task

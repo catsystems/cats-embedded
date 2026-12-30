@@ -24,7 +24,7 @@ namespace {
  * The file is read READ_BUF_SZ bytes at a time.
  */
 void print_stats(uint16_t flight_num) {
-  if (global_recorder_status == REC_WRITE_TO_FLASH) {
+  if (recorder_busy()) {
     log_raw("The recorder is currently active, stop it first!");
     return;
   }
@@ -63,7 +63,7 @@ void print_stats(uint16_t flight_num) {
  * The config is stored in binary format and is printed by calling print_cats_config CLI function.
  */
 void print_cfg(uint16_t flight_num) {
-  if (global_recorder_status == REC_WRITE_TO_FLASH) {
+  if (recorder_busy()) {
     log_raw("The recorder is currently active, stop it first!");
     return;
   }
@@ -108,7 +108,7 @@ void print_cfg(uint16_t flight_num) {
 namespace reader {
 
 void dump_recording(uint16_t flight_num) {
-  if (global_recorder_status == REC_WRITE_TO_FLASH) {
+  if (recorder_busy()) {
     log_raw("The recorder is currently active, stop it first!");
     return;
   }
@@ -169,7 +169,7 @@ void dump_recording(uint16_t flight_num) {
 // NOLINTBEGIN(cppcoreguidelines-pro-type-reinterpret-cast)
 // NOLINTNEXTLINE(readability-function-cognitive-complexity)
 void parse_recording(uint16_t flight_num, rec_entry_type_e filter_mask) {
-  if (global_recorder_status == REC_WRITE_TO_FLASH) {
+  if (recorder_busy()) {
     log_raw("The recorder is currently active, stop it first!");
     return;
   }

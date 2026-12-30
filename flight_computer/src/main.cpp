@@ -136,10 +136,8 @@ int main() {
   /* Init scheduler */
   osKernelInitialize();
 
-  // TODO: Check rec_queue for validity here
-  rec_queue = osMessageQueueNew(REC_QUEUE_SIZE, sizeof(rec_elem_t), nullptr);
-  rec_cmd_queue = osMessageQueueNew(REC_CMD_QUEUE_SIZE, sizeof(rec_cmd_type_e), nullptr);
   event_queue = osMessageQueueNew(EVENT_QUEUE_SIZE, sizeof(cats_event_e), nullptr);
+  configASSERT(event_queue != nullptr);
 
   static const task::Buzzer& task_buzzer = task::Buzzer::Start(buzzer);
 
@@ -152,6 +150,9 @@ int main() {
 
   /* If we are in testing mode, we do not want to start the estimation tasks */
   if (!global_cats_config.enable_testing_mode) {
+    rec_queue = osMessageQueueNew(REC_QUEUE_SIZE, sizeof(rec_elem_t), nullptr);
+    rec_cmd_queue = osMessageQueueNew(REC_CMD_QUEUE_SIZE, sizeof(rec_cmd_type_e), nullptr);
+    configASSERT(rec_queue != nullptr && rec_cmd_queue != nullptr);
     task::Recorder::Start();
 
     static const task::SensorRead& task_sensor_read = task::SensorRead::Start(&imu, &barometer);

@@ -98,6 +98,15 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
+      - name: Run Vega host tests
+        if: ${{ matrix.project == 'flight_computer' }}
+        working-directory: flight_computer/tests
+        run: |
+          ./apogee/run.sh
+          ./recorder_queue/run.sh
+          ./telemetry_frames/run.sh
+          ./telemetry_uart/run.sh
+
       - name: Check cache
         uses: actions/cache@v6
         with:

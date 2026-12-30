@@ -61,7 +61,8 @@ extern uint32_t SystemCoreClock;
 #define configSUPPORT_DYNAMIC_ALLOCATION 1
 // #define configAPPLICATION_ALLOCATED_HEAP          1
 // #define configSTACK_ALLOCATION_FROM_SEPARATE_HEAP 1
-#define configTOTAL_HEAP_SIZE ((size_t)32 * 1024)
+// The extra 20 KiB of heap lets the recorder queue hold 30 KiB of data, up from 10 KiB.
+#define configTOTAL_HEAP_SIZE ((size_t)52 * 1024)
 
 /* Hook function related definitions. */
 #define configUSE_IDLE_HOOK 0
@@ -88,7 +89,7 @@ extern uint32_t SystemCoreClock;
 #define configUSE_TIMERS             1
 #define configTIMER_TASK_PRIORITY    (2)
 #define configTIMER_QUEUE_LENGTH     10
-#define configTIMER_TASK_STACK_DEPTH 256
+#define configTIMER_TASK_STACK_DEPTH 384
 
 /* Set the following definitions to 1 to include the API function, or zero to exclude the API function. */
 #define INCLUDE_vTaskPrioritySet            1

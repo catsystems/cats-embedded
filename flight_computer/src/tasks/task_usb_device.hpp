@@ -8,7 +8,7 @@
 
 namespace task {
 
-class UsbDevice final : public Task<UsbDevice, 512> {
+class UsbDevice final : public Task<UsbDevice, 640> {
   [[noreturn]] void Run() noexcept override;
 };
 

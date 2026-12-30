@@ -8,6 +8,7 @@
 #include "util/gnss.hpp"
 #include "util/log.h"
 
+#include <atomic>
 #include <cmath>
 
 // NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables)
@@ -158,13 +159,14 @@ void record(timestamp_t ts, rec_entry_type_e rec_type_with_id, const void *const
         e.u.voltage_info = *(static_cast<const voltage_info_t *>(rec_value));
         break;
       default:
-        log_fatal("Impossible recorder entry type %lu!", pure_rec_type);
-        break;
+        return;
     }
 
-    const osStatus_t ret = osMessageQueuePut(rec_queue, &e, 0U, 0U);
-    if (ret != osOK) {
-      log_error("Inserting an element to the recorder queue failed! Error: %d", ret);
+    if (osMessageQueuePut(rec_queue, &e, 0U, 0U) != osOK) {
+      // Debugger diagnostic only. Never block a producer or log back into the full queue.
+      // NOLINTNEXTLINE(misc-const-correctness) Updated by multiple producers.
+      static std::atomic<uint32_t> dropped{0};
+      dropped.fetch_add(1, std::memory_order_relaxed);
     }
   }
 }
