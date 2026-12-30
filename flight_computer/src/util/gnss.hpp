@@ -26,6 +26,7 @@ struct gnss_data_t {
   uint32_t position_received_ms{};
   uint32_t time_received_ms{};
   uint32_t resync_second = UINT32_MAX;
+  uint32_t resync_received_ms{};
   bool time_seen{};
   bool time_current{};
 };

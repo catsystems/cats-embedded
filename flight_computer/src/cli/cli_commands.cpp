@@ -724,13 +724,13 @@ static void cli_cmd_erase_flash(const char *cmd_name [[maybe_unused]], char *arg
 }
 
 static void cli_cmd_flash_write(const char *cmd_name [[maybe_unused]], char *args [[maybe_unused]]) {
-  cli_print_line("\nSetting recorder state to REC_WRITE_TO_FLASH");
-  set_recorder_state(REC_WRITE_TO_FLASH);
+  cli_print_line(set_recorder_state(REC_WRITE_TO_FLASH) ? "\nSetting recorder state to REC_WRITE_TO_FLASH"
+                                                        : "\nRecorder start rejected");
 }
 
 static void cli_cmd_flash_stop(const char *cmd_name [[maybe_unused]], char *args [[maybe_unused]]) {
-  cli_print_line("\nSetting recorder state to REC_FILL_QUEUE");
-  set_recorder_state(REC_FILL_QUEUE);
+  cli_print_line(set_recorder_state(REC_FILL_QUEUE) ? "\nSetting recorder state to REC_FILL_QUEUE"
+                                                    : "\nRecorder stop rejected");
 }
 
 // NOLINTNEXTLINE(readability-function-cognitive-complexity)

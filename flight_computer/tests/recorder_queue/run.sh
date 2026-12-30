@@ -10,7 +10,7 @@ trap 'rm -f -- "$test_bin"' EXIT
 ../host-cxx.sh -Wno-format -Wno-missing-field-initializers -Imocks -I../../src \
   -I../../lib/FreeRTOS/Source/CMSIS_RTOS_V2 -I../../lib/LittleFS \
   test.cpp ../../src/flash/recorder.cpp ../../src/tasks/task_recorder.cpp -o "$test_bin"
-for scenario in prefill backlog split timeout empty full stop_race counter_open counter_write counter_close \
+for scenario in prefill backlog split timeout sparse mode empty full stop_race counter_open counter_write counter_close \
   file_open header page tail nospace sync close stats config after_sync; do
   "$test_bin" "$scenario"
 done

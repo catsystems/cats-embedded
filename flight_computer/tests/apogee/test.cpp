@@ -53,6 +53,18 @@ static void lockout(uint32_t elapsed, flight_fsm_e phase, cats_event_e event) {
   assert(fsm.flight_state == phase && last_event == event);
 }
 
+static void interrupted_across_lockout() {
+  auto fsm = burnout();
+  // A zero at 1310 ms moves confirmation from 1480 ms to 1620 ms, past the 1500 ms guard.
+  for (int elapsed = 10; elapsed < 1620; elapsed += 10) {
+    const float velocity = elapsed < 1170 ? 1.0F : -1.0F;
+    sample(fsm, elapsed == 1310 ? 0.0F : velocity);
+    assert(fsm.flight_state == COASTING && last_event == EV_MAX_V);
+  }
+  sample(fsm, -1.0F);
+  assert(fsm.flight_state == DROGUE && last_event == EV_APOGEE);
+}
+
 int main() {
   interrupted(1.0F);
   interrupted(0.0F);
@@ -60,4 +72,5 @@ int main() {
   interrupted(-std::numeric_limits<float>::infinity());
   lockout(1490, TOUCHDOWN, EV_TOUCHDOWN);
   lockout(1500, DROGUE, EV_APOGEE);
+  interrupted_across_lockout();
 }

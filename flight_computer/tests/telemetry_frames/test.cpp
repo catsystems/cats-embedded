@@ -61,6 +61,8 @@ struct Cycle {
   uint32_t ms;
   bool expect_fix;
   uint32_t queued_ms{};
+  bool expect_armed{};
+  unsigned expect_events{};
   std::vector<uint8_t> input{};
 };
 std::vector<Cycle> cycles{{0, false}};
@@ -68,13 +70,17 @@ size_t cycle{}, offset{}, sent{};
 uint32_t HAL_GetTick() { return UINT32_MAX - 1000 + cycles[cycle].ms; }
 int battery_voltage_byte() { return 0; }
 int adc_get(int) { return 0; }
-uint32_t osKernelGetTickCount() { return 5300; }
+uint32_t osKernelGetTickCount() { return 5300 + cycles[cycle].ms; }
 void osDelay(uint32_t) {}
 void osDelayUntil(uint32_t);
 
 unsigned power_ons{}, events{}, hot{};
+bool enabled{};
 void add_error(int) { ++hot; }
-void HAL_GPIO_WritePin(int, int, int level) { power_ons += level; }
+void HAL_GPIO_WritePin(int, int, int level) {
+  power_ons += level;
+  enabled = level == GPIO_PIN_SET;
+}
 void trigger_event(cats_event_e event, bool unique) {
   assert(event == EV_CUSTOM_2 && !unique);
   ++events;
@@ -93,6 +99,11 @@ void Transmit(uint8_t* bytes, uint16_t size) noexcept {
   if (bytes[0] != CMD_TX) return;
   ++sent;
   assert(size == 18 && bytes[1] == 15 && crc8(bytes, 17) == bytes[17]);
+  if (global_cats_config.enable_testing_mode && cycles.size() > 1) {
+    const auto& step = cycles[cycle];
+    assert(enabled == step.expect_armed && events == step.expect_events);
+    assert((bytes[2] & 7U) == step.expect_armed);
+  }
   // Two 22-bit coordinates follow the 2-byte UART header and the first 24 payload bits.
   uint64_t coords{};
   std::memcpy(&coords, bytes + 5, 6);
@@ -175,6 +186,56 @@ void gnss_cycles() {
   frame(CMD_GNSS_TIME, "\x0a\x04\x17", 3);
   cycles.push_back({10880, true});
   frame(CMD_GNSS_LOC, fix, 12);
+
+  // Two consecutive UTC values must also arrive close together.
+  cycles.push_back({13000, false});
+  frame(CMD_GNSS_TIME, "\x01\x04\x17", 3);
+  cycles.push_back({15000, false});
+  frame(CMD_GNSS_TIME, "\x02\x04\x17", 3);
+  frame(CMD_GNSS_LOC, fix, 12);
+  cycles.push_back({15500, false});
+  frame(CMD_GNSS_TIME, "\x0a\x04\x17", 3);  // Repeating the old time cancels the correction.
+  cycles.push_back({16000, false});
+  frame(CMD_GNSS_TIME, "\x03\x04\x17", 3);
+  frame(CMD_GNSS_LOC, fix, 12);
+  cycles.push_back({17000, true});
+  frame(CMD_GNSS_TIME, "\x04\x04\x17", 3);
+  frame(CMD_GNSS_LOC, fix, 12);
+}
+
+void testing_cycles(uint8_t* command) {
+  command[6] = 1;
+  cycles[0].queued_ms = 2200;
+  frame(CMD_RX, command, 15);  // A stale neutral command cannot arm.
+  cycles.push_back({100, false, 0, true});
+  frame(CMD_RX, command, 15);
+  for (unsigned ms = 200; ms < 2100; ms += 100) cycles.push_back({ms, false, 0, true});
+  cycles.push_back({2100, false});  // Disarm at the deadline, before transmitting.
+  cycles.push_back({2200, false});
+  command[5] = EV_CUSTOM_2;
+  frame(CMD_RX, command, 15);
+
+  cycles.push_back({2300, false, 0, true});
+  command[5] = 0;
+  frame(CMD_RX, command, 15);
+  cycles.push_back({4500, false});  // First cycle after a service gap.
+  command[5] = EV_CUSTOM_2;
+  frame(CMD_RX, command, 16);
+
+  cycles.push_back({6000, false, 1000, true});
+  command[5] = 0;
+  frame(CMD_RX, command, 15);
+  cycles.push_back({7000, false});  // The last command arrived at 5000 ms.
+  command[5] = EV_CUSTOM_2;
+  frame(CMD_RX, command, 15);
+  cycles.push_back({7100, false, 0, true, 1});
+  command[5] = 0;
+  frame(CMD_RX, command, 15);
+  command[5] = EV_CUSTOM_2;
+  frame(CMD_RX, command, 15);
+  cycles.push_back({7200, false, 0, false, 1});
+  command[6] = 0;
+  frame(CMD_RX, command, 15);
 }
 
 bool accept{};
@@ -211,6 +272,17 @@ int main(int, char** argv) {
   if (mode == "nolink") global_cats_config.telemetry_settings.link_phrase[0] = 0;
   accept = mode == "test";
 
+  uint8_t command[16]{0x72};
+  const uint8_t phrase[]{'t', 'e', 's', 't'};
+  const uint32_t passcode = mode == "empty" ? 0 : crc32(phrase, sizeof(phrase));
+  std::memcpy(command + 1, &passcode, sizeof(passcode));
+  if (mode == "timing") {
+    testing_cycles(command);
+    task::Buzzer buzzer;
+    task::Telemetry(nullptr, buzzer).Start();
+    return 1;
+  }
+
   const float a[]{48, 1, 0}, b[]{0, -3, 0}, bad[]{NAN, 2, 0};
   cycles.back().expect_fix = true;
   frame(CMD_GNSS_INFO, "\x07", 1);
@@ -230,10 +302,6 @@ int main(int, char** argv) {
   frame(CMD_TEMP_INFO, &temperature, 4);
   frame(CMD_TEMP_INFO, &temperature, 3);
 
-  uint8_t command[16]{0x72};
-  const uint8_t phrase[]{'t', 'e', 's', 't'};
-  const uint32_t passcode = mode == "empty" ? 0 : crc32(phrase, sizeof(phrase));
-  std::memcpy(command + 1, &passcode, sizeof(passcode));
   command[15] = 0xfe;
   command[6] = 2;
   frame(CMD_RX, command, 16);  // invalid enable value

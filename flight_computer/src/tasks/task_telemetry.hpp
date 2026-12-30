@@ -58,13 +58,13 @@ class Telemetry final : public Task<Telemetry, 1024> {
   /* used to check if the current groundstation event was already triggered and that we are waiting for the
    * groundstation to reset the event */
   bool m_event_reset = false;
-  /* timeout to check if data is received from the groundstation for the testing mode */
-  uint32_t m_testing_timeout = 0;
+  uint32_t m_test_command_ms = 0;
   static constexpr uint32_t RX_PACKET_HEADER{0x72}; /* Random Header */
 
   void PackTxMessage(uint32_t ts, gnss_data_t* gnss, packed_tx_msg_t* tx_payload,
                      estimation_output_t estimation_data) const noexcept;
-  void ParseRxMessage(packed_rx_msg_t* rx_payload) noexcept;
+  void ExpireTesting(uint32_t now_ms) noexcept;
+  void ParseRxMessage(const packed_rx_msg_t* rx_payload, uint32_t received_ms) noexcept;
   bool Parse(uint8_t op_code, const uint8_t* buffer, uint32_t length, gnss_data_t* gnss, uint32_t received_ms) noexcept;
   static void SendLinkPhrase(uint32_t length) noexcept;
   static void SendSettings(uint8_t command, uint8_t value) noexcept;

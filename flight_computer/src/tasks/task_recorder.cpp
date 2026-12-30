@@ -2,6 +2,7 @@
 ///
 /// SPDX-License-Identifier: GPL-3.0-or-later
 
+#include <algorithm>
 #include <atomic>
 #include <cstdarg>
 #include <cstdio>
@@ -76,16 +77,19 @@ void write_flight() {
   uint8_t buffer[kWriteSize + sizeof(rec_elem_t)];
   uint16_t used = 0;
   uint16_t since_sync = 0;
+  const uint32_t sync_ticks = 2U * osKernelGetTickFreq();
+  uint32_t dirty_since = 0;
   rec_elem_t sample{};
   while (true) {
-    const bool stopping = recorder_closing.load();
-    if (osMessageQueueGet(rec_queue, &sample, nullptr, stopping ? 0U : 100U) != osOK) {
-      if (stopping) {
-        break;
-      }
-      continue;
+    // Sparse logs can go minutes without filling 8 KiB. Wake for the oldest unsynced record.
+    uint32_t wait = 100;
+    if (healthy && since_sync != 0) {
+      const uint32_t age = osKernelGetTickCount() - dirty_since;
+      wait = age >= sync_ticks ? 0U : std::min(wait, sync_ticks - age);
     }
-    if (sample.rec_type == REC_STOP_MARKER) {
+    const bool stopping = recorder_closing.load();
+    const bool received = osMessageQueueGet(rec_queue, &sample, nullptr, stopping ? 0U : wait) == osOK;
+    if (received ? sample.rec_type == REC_STOP_MARKER : stopping) {
       break;
     }
     if (!healthy) {
@@ -93,15 +97,22 @@ void write_flight() {
       continue;
     }
 
-    const auto size = get_rec_elem_size(&sample);
-    memcpy(buffer + used, &sample, size);
-    used += size;
-    since_sync += size;
-    if (used >= kWriteSize || since_sync >= kSyncInterval) {
+    if (received) {
+      if (since_sync == 0) {
+        dirty_since = osKernelGetTickCount();
+      }
+      const auto size = get_rec_elem_size(&sample);
+      memcpy(buffer + used, &sample, size);
+      used += size;
+      since_sync += size;
+    }
+    const bool sync_due =
+        since_sync >= kSyncInterval || (since_sync != 0 && osKernelGetTickCount() - dirty_since >= sync_ticks);
+    if (used >= kWriteSize || (used != 0 && sync_due)) {
       healthy = check_io(lfs_file_write(&lfs, &file, buffer, used), used);
       used = 0;
     }
-    if (healthy && since_sync >= kSyncInterval) {
+    if (healthy && sync_due) {
       healthy = check_io(lfs_file_sync(&lfs, &file));
       since_sync = 0;
     }
@@ -125,7 +136,8 @@ void write_flight() {
 bool recorder_busy() { return global_recorder_status == REC_WRITE_TO_FLASH || recorder_closing.load(); }
 
 bool set_recorder_state(int16_t state) {
-  if (state < REC_OFF || state > REC_WRITE_TO_FLASH || global_cats_config.enable_testing_mode) {
+  // Only a boot with a recorder task creates its command queue. The CLI can change test_mode later.
+  if (state < REC_OFF || state > REC_WRITE_TO_FLASH || rec_cmd_queue == nullptr) {
     return false;
   }
 

@@ -35,6 +35,7 @@ unsigned sidecars = 0;
 unsigned rejected = 0;
 unsigned log_calls = 0;
 size_t synced = 0;
+uint32_t elapsed = 0;
 lfs_file_t* flight_file = nullptr;
 lfs_file_t* active_file = nullptr;
 
@@ -64,7 +65,7 @@ void stop() {
 [[noreturn]] void finish() {
   assert(!active_file && !recorder_busy() && !locked);
   const bool normal = scenario == "prefill" || scenario == "backlog" || scenario == "split" || scenario == "timeout" ||
-                      scenario == "empty" || full_queue;
+                      scenario == "sparse" || scenario == "empty" || full_queue;
   assert(failed != normal);
   if (scenario.starts_with("counter_")) {
     assert(flight_counter == 0 && written.empty());
@@ -106,6 +107,8 @@ lfs_file_t fc_file{};
 uint32_t flight_counter = 0;
 
 void log_raw(const char*, ...) { ++log_calls; }
+uint32_t osKernelGetTickFreq() { return 1000; }
+uint32_t osKernelGetTickCount() { return UINT32_MAX - 1000 + elapsed; }
 void add_error(cats_error_e e) {
   assert(!failed && e == CATS_ERR_LOG_FULL && scenario == "nospace");
   failed = true;
@@ -169,7 +172,7 @@ osStatus_t osMessageQueueGet(osMessageQueueId_t queue, void* out, uint8_t*, uint
     commands.pop_front();
     *static_cast<rec_cmd_type_e*>(out) = cmd;
     filling = cmd == REC_CMD_FILL_Q;
-    if (cmd == REC_CMD_WRITE && scenario != "timeout" && scenario != "stop_race") {
+    if (cmd == REC_CMD_WRITE && scenario != "timeout" && scenario != "stop_race" && scenario != "sparse") {
       stop();
     }
     return osOK;
@@ -181,6 +184,17 @@ osStatus_t osMessageQueueGet(osMessageQueueId_t queue, void* out, uint8_t*, uint
   }
   if (samples.empty()) {
     if (full_queue && !wait) return osErrorResource;
+    if (scenario == "sparse") {
+      // The last record is still in the writer's partial page when input stops.
+      if (elapsed == 2000) {
+        assert(synced == expected.size());
+        stop();
+      } else {
+        assert(wait > 0 && wait <= 100 && elapsed + wait <= 2000 && synced == 0);
+        elapsed += wait;
+      }
+      return osErrorTimeout;
+    }
     assert(scenario == "timeout" && !timed_out && wait > 0);
     timed_out = true;
     enqueue(17);
@@ -189,6 +203,7 @@ osStatus_t osMessageQueueGet(osMessageQueueId_t queue, void* out, uint8_t*, uint
   }
   *static_cast<rec_elem_t*>(out) = samples.front();
   samples.pop_front();
+  if (scenario == "sparse" && samples.empty()) elapsed = 37;
   if (full_queue && recorder_busy()) {
     enqueue(9999, false);  // Continued input must never leak into the old file.
   }
@@ -279,6 +294,17 @@ int lfs_file_close(lfs_t*, lfs_file_t* file) {
 int main(int argc, char** argv) {
   assert(argc == 2);
   scenario = argv[1];
+  if (scenario == "mode") {
+    // Changing the setting cannot create a missing recorder or disable a running one.
+    rec_cmd_queue = nullptr;
+    assert(!set_recorder_state(REC_WRITE_TO_FLASH) && commands.empty() && !recorder_busy());
+    rec_cmd_queue = &commands;
+    assert(set_recorder_state(REC_WRITE_TO_FLASH));
+    global_cats_config.enable_testing_mode = true;
+    assert(set_recorder_state(REC_FILL_QUEUE));
+    assert(commands.back() == REC_CMD_REFILL && samples.back().rec_type == REC_STOP_MARKER);
+    return 0;
+  }
   full_queue = scenario == "full" || scenario == "stop_race";
   global_cats_config.rec_mask = UINT32_MAX;
   expected.insert(expected.end(), code_version, code_version + sizeof(code_version));

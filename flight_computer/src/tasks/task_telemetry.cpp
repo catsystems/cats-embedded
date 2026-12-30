@@ -35,6 +35,7 @@ static constexpr uint32_t kDefaultPaGain = 34;
 
 namespace {
 constexpr uint32_t kGnssTimeoutMs = 2000;
+constexpr uint32_t kTestingTimeoutMs = 2000;
 // A full frame takes less than 2 ms at 115200 baud. Discard fragments across longer pauses.
 constexpr uint32_t kFrameGapMs = 20;
 
@@ -47,6 +48,7 @@ void UpdateUtc(gnss_data_t& gnss, gnss_time_t utc, uint32_t received_ms) noexcep
     const uint32_t second = SecondsOfDay(utc);
     const uint32_t delta = (second + kDay - SecondsOfDay(gnss.time)) % kDay;
     if (delta == 0) {
+      gnss.resync_second = UINT32_MAX;
       return;
     }
     // Accept midnight rollover. A backward clock correction needs two consecutive seconds after expiry.
@@ -54,8 +56,9 @@ void UpdateUtc(gnss_data_t& gnss, gnss_time_t utc, uint32_t received_ms) noexcep
       if (gnss.time_current && received_ms - gnss.time_received_ms < kGnssTimeoutMs) {
         return;
       }
-      if (second != gnss.resync_second) {
+      if (second != gnss.resync_second || received_ms - gnss.resync_received_ms >= kGnssTimeoutMs) {
         gnss.resync_second = (second + 1) % kDay;
+        gnss.resync_received_ms = received_ms;
         return;
       }
     }
@@ -69,6 +72,9 @@ void UpdateUtc(gnss_data_t& gnss, gnss_time_t utc, uint32_t received_ms) noexcep
 }
 
 void ExpireGnss(gnss_data_t& gnss, uint32_t now_ms) noexcept {
+  if (now_ms - gnss.resync_received_ms >= kGnssTimeoutMs) {
+    gnss.resync_second = UINT32_MAX;
+  }
   if (now_ms - gnss.time_received_ms >= kGnssTimeoutMs) {
     gnss.time_current = false;
   }
@@ -137,7 +143,15 @@ void Telemetry::PackTxMessage(uint32_t ts, gnss_data_t* gnss, packed_tx_msg_t* t
   }
 }
 
-void Telemetry::ParseRxMessage(packed_rx_msg_t* rx_payload) noexcept {
+void Telemetry::ExpireTesting(uint32_t now_ms) noexcept {
+  if (m_testing_armed && now_ms - m_test_command_ms >= kTestingTimeoutMs) {
+    HAL_GPIO_WritePin(PYRO_EN_GPIO_Port, PYRO_EN_Pin, GPIO_PIN_RESET);
+    m_testing_armed = false;
+    m_event_reset = false;
+  }
+}
+
+void Telemetry::ParseRxMessage(const packed_rx_msg_t* rx_payload, uint32_t received_ms) noexcept {
   /* Check if Correct Header */
   if (rx_payload->header != RX_PACKET_HEADER) {
     return;
@@ -149,16 +163,17 @@ void Telemetry::ParseRxMessage(packed_rx_msg_t* rx_payload) noexcept {
     return;
   }
 
-  // Only a neutral command can arm a new session.
-  if (rx_payload->event != 0 && rx_payload->enable_testing_telemetry != 0 && !m_testing_armed) {
+  // A queued command must not extend an expired session. Always honor a valid disarm.
+  const uint32_t now_ms = HAL_GetTick();
+  ExpireTesting(now_ms);
+  if (rx_payload->enable_testing_telemetry != 0 &&
+      (now_ms - received_ms >= kTestingTimeoutMs || (rx_payload->event != 0 && !m_testing_armed))) {
     return;
   }
 
-  /* Packet Received, reset timeout */
-  m_testing_timeout = osKernelGetTickCount();
-
   /* If the testing is armed, arm pyros */
   if (rx_payload->enable_testing_telemetry != 0) {
+    m_test_command_ms = received_ms;
     HAL_GPIO_WritePin(PYRO_EN_GPIO_Port, PYRO_EN_Pin, GPIO_PIN_SET);
     m_testing_armed = true;
   } else {
@@ -247,6 +262,7 @@ void Telemetry::ParseRxMessage(packed_rx_msg_t* rx_payload) noexcept {
     }
 
     if (m_testing_enabled) {
+      ExpireTesting(HAL_GetTick());
       if (!m_testing_armed) {
         m_task_buzzer.Beep(Buzzer::BeepCode::kTesting);
       } else {
@@ -357,12 +373,6 @@ void Telemetry::ParseRxMessage(packed_rx_msg_t* rx_payload) noexcept {
 
     RequestVersionNum();
 
-    /* Disable the pyro channels if we are in testing mode and the timeout is achieved */
-    if ((osKernelGetTickCount() - m_testing_timeout) > 2000 && m_accept_test_commands) {
-      HAL_GPIO_WritePin(PYRO_EN_GPIO_Port, PYRO_EN_Pin, GPIO_PIN_RESET);
-      m_testing_armed = false;
-    }
-
     tick_count += tick_update;
     osDelayUntil(tick_count);
   }
@@ -396,7 +406,7 @@ bool Telemetry::Parse(uint8_t op_code, const uint8_t* buffer, uint32_t length, g
     if (m_accept_test_commands && (length == sizeof(packed_rx_msg_t) || length == 16)) {
       packed_rx_msg_t rx_payload{};
       memcpy(&rx_payload, buffer, sizeof(rx_payload));
-      ParseRxMessage(&rx_payload);
+      ParseRxMessage(&rx_payload, received_ms);
     }
   } else if (op_code == CMD_GNSS_LOC && length == 12) {
     // Two floats followed by the altitude, which Vega does not use.
